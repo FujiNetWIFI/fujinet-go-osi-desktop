@@ -1,0 +1,63 @@
+name: Flatpak
+
+# The strictest test of the clone-and-build promise in the project: the
+# sandbox has NO NETWORK during the build, so anything the manifest does not
+# declare is simply absent. The one dependency (fujinet-firmware), SDL3,
+# mbedTLS 3.6.5 and the python wheels the FujiNet web-UI build needs are all
+# declared sources, pinned to the same commits cmake/Dependencies.cmake uses.
+#
+# Both manifests build the full FujiNet runtime, so this is also the job that
+# proves libfujinet still builds from a clean tree.
+#
+# flatpak-builder is driven directly rather than through the community
+# container action, whose tags stop well short of the runtimes here.
+# --disable-rofiles-fuse because FUSE is not available to the runner user.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest:
+          - build-aux/flatpak/online.fujinet.go.osi.gnome.yml
+          - build-aux/flatpak/online.fujinet.go.osi.kde.yml
+    # Self-hosted, in a container. --privileged: flatpak-builder's bubblewrap
+    # sandbox needs user namespaces, which the default container profile blocks.
+    runs-on: [self-hosted, Linux, X64, fujinet-builder]
+    container:
+      image: ubuntu:24.04
+      options: --privileged --add-host=host.docker.internal:host-gateway
+    steps:
+      - name: Install flatpak and flatpak-builder
+        shell: bash
+        run: |
+          MIRROR=http://mirrors.edge.kernel.org/ubuntu
+          (echo > /dev/tcp/host.docker.internal/3142) 2>/dev/null \
+            && MIRROR=http://host.docker.internal:3142/mirrors.edge.kernel.org/ubuntu
+          sed -i "s|http://[a-z.]*ubuntu.com/ubuntu|$MIRROR|" /etc/apt/sources.list.d/ubuntu.sources
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl flatpak flatpak-builder elfutils
+          flatpak remote-add --if-not-exists --user flathub \
+            https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - uses: actions/checkout@v4
+
+      - name: Install the runtime and SDK this manifest targets
+        run: |
+          runtime=$(sed -n 's/^runtime: *//p' "${{ matrix.manifest }}")
+          runtime_version=$(sed -n "s/^runtime-version: *'\(.*\)'/\1/p" "${{ matrix.manifest }}")
+          sdk=$(sed -n 's/^sdk: *//p' "${{ matrix.manifest }}")
+          flatpak install -y --user flathub \
+            "${runtime}/x86_64/${runtime_version}" \
+            "${sdk}/x86_64/${runtime_version}"
+
+      - name: Build
+        run: |
+          flatpak-builder --user --force-clean --disable-rofiles-fuse \
+            build-flatpak "${{ matrix.manifest }}"

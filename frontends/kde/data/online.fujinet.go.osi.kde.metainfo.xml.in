@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>online.fujinet.go.osi.kde</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>FujiNet Go OSI (KDE)</name>
+  <summary>Fairchild Channel F with a built-in FujiNet cartridge</summary>
+  <description>
+    <p>
+      A self-contained Fairchild Channel F, the 1976 console with the F8
+      microprocessor and the first programmable cartridges, the Videocarts,
+      with a FujiNet built in: browse a network host from the console, boot
+      games and programs over the network, and let a FujiNet program keep
+      talking to the network, all in one application.
+    </p>
+    <p>
+      FujiNet's CONFIG program is built in and starts at power-on, exactly as
+      on the FujiNet Channel F cartridge. Local cartridge images (.bin, .osi,
+      or a zip holding one) can be opened in its place, or imported to
+      FujiNet's SD folder with Import Cartridge to SD and booted from CONFIG.
+      The Channel F, the System II and the Saba Videoplay PAL consoles are
+      offered.
+    </p>
+    <p>
+      The emulator is MAME's Channel F and its F8 CPU transposed to C, with the
+      FujiNet cartridge running the real cartridge firmware's own protocol and
+      bus sources, so it behaves as the hardware does.
+    </p>
+    <p>
+      The Controllers window draws both hand controllers with all four of the
+      knob's axes (tilt in eight directions, twist either way, pull up and push
+      down) and the console's RESET, TIME, MODE, HOLD and START buttons; click,
+      drag, scroll to twist, and Map rebinds any of them to a key or a gamepad
+      button. A gamepad's right stick twists and pulls. A native debugger has a
+      command prompt, the F8's registers, scratchpad and K stack with a memory
+      viewer, disassembly with breakpoints, a Video tab that shows the whole
+      128 by 64 video memory with each row's palette, the hidden columns, the
+      four ports and every write, the sound and the controllers, and the
+      FujiNet cartridge with every FujiBus packet on its link. The built-in
+      Help covers all of it.
+    </p>
+    <p>
+      Nothing copyrighted is included. FujiNet programs run on the app's own
+      stand-in BIOS; Videocarts need the console's BIOS, which you import from
+      your own dumps.
+    </p>
+  </description>
+  <launchable type="desktop-id">online.fujinet.go.osi.kde.desktop</launchable>
+  <icon type="stock">online.fujinet.go.osi.kde</icon>
+  <!-- Software centres classify from these, not from the .desktop
+       Categories= line; without them the app lands in no section at all. -->
+  <categories>
+    <category>Game</category>
+    <category>Emulator</category>
+  </categories>
+  <url type="homepage">https://fujinet.online/</url>
+  <url type="bugtracker">https://github.com/FujiNetWIFI/fujinet-go-osi-desktop/issues</url>
+  <url type="vcs-browser">https://github.com/FujiNetWIFI/fujinet-go-osi-desktop</url>
+  <developer id="online.fujinet">
+    <name>FujiNet</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The FujiNet CONFIG client running on the Channel F</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-osi-desktop/v0.1.0/data/screenshots/kde/1_running_config.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The debugger's Video tab: every object the UVI draws, with its position</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-osi-desktop/v0.2.0/data/screenshots/kde/2_debugger.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The Controllers window: both hand controllers and the console panel</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-osi-desktop/v0.1.0/data/screenshots/kde/3_controllers.png</image>
+    </screenshot>
+  </screenshots>
+  <releases>
+    <!-- The CURRENT release templates its version from @PROJECT_VERSION@, so
+         it cannot disagree with the tree; past releases are literal. The
+         release job checks that this first entry is still a template. -->
+    <release version="@PROJECT_VERSION@" date="2026-11-16">
+      <description>
+        <p>
+          macOS: the picture is drawn with Metal in step with the display, so it is smoother on 60 and 120 Hz screens; the emulator runs with game-grade scheduling priority; and the app opts into macOS Game Mode when it is full screen.
+        </p>
+        <p>
+          Audio: the sound buffer now follows the machine's clock instead of being cut with a click every half minute or so.
+        </p>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-11-15">
+      <description>
+        <p>
+          New debugger, the same as the other FujiNet Go desktops: twelve tabs (Console, Disassembly, Memory, Breakpoints, Watches, Cart &amp; I/O, Trace, History, Video, Sound, Symbols, FujiNet) with the F8's registers under all of them; any tab can pop out into its own window. Memory reads all five spaces (program, scratchpad, video RAM, cartridge and ports) with Go To, Find and Poke, and the scratchpad is still the 8 by 8 grid with the K stack. Breakpoints can be switched off, count their hits, and say what a write wrote and what it replaced. Trace and History record every instruction. The Video tab shows the frame, the whole video RAM by palette, the beam, and what drew each cell, and can stop on a write to one.
+        </p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-11-13">
+      <description>
+        <p>
+          Fixed a crash when quitting the app on macOS.
+        </p>
+      </description>
+    </release>
+    <release version="0.1.1" date="2026-11-07">
+      <description>
+        <p>Fixed a freeze when a gamepad trigger was pressed with the Controllers window open.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-06">
+      <description>
+        <p>
+          First release: the Fairchild Channel F transposed from MAME, with
+          the FujiNet Channel F cartridge and an in-process FujiNet; BIOS
+          import, a Controllers window with both hand controllers' four axes,
+          gamepads, a native debugger with a full Channel F video tab and a
+          FujiNet tab, and built-in Help.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

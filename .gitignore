@@ -1,0 +1,55 @@
+# Build trees. The negation matters: build-aux/ is SOURCE (flatpak manifests,
+# the NSIS installer script), and "build*/" swallows it -- new manifests then
+# never show up as untracked and quietly go missing from CI.
+build*/
+!build-aux/
+
+# Provisioned dependencies. cmake/Dependencies.cmake fetches these at their
+# pinned commits, so they are build output, not source -- and committing them
+# as bare gitlinks (which `git add -A` will happily do once they exist
+# locally) is worse than not tracking them at all.
+third_party/
+
+# Staged sources: cmake/StageFujiProto.cmake copies the cartridge firmware's
+# own sources here. Never edit these; edit the firmware checkout and re-stage
+# with -DFUJI_RESTAGE=ON.
+core/osi/fuji-generated/
+
+# FujiNet runtime build tree (tools/fujinet/build-fujinet-desktop.sh).
+tools/fujinet/work/
+
+# Disk and tape images that stray into the tree while testing. The ROMs in
+# tools/roms/ and the test vectors in core/tests/data/ are the exceptions.
+*.65d
+*.65D
+*.os5
+*.bin
+*.rom
+*.ppm
+!tools/roms/*.rom
+!core/tests/data/*.bin
+
+.cache/
+compile_commands.json
+.flatpak-builder/
+__pycache__/
+*.pyc
+
+# assembler byproducts
+*.o
+*.lst
+
+# MAME's run-time directories, when it is run from the repo root
+/cfg/
+/nvram/
+/snap/
+/diff/
+/tools/ab/cfg/
+/tools/ab/nvram/
+/tools/ab/snap/
+/tools/ab/diff/
+
+
+# The photo of the user's C1P the icon and the keyboard skin are drawn from
+# (theirs, not ours to publish)
+/tools/icons/reference/
