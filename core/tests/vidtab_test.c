@@ -21,6 +21,19 @@
 #include "osi_roms.h"
 #include "osividtab.h"
 
+#ifdef _WIN32
+/* MinGW's C runtime has no setenv/unsetenv */
+static int setenv(const char *name, const char *value, int overwrite)
+{
+    (void)overwrite;
+    return _putenv_s(name, value);
+}
+static int unsetenv(const char *name)
+{
+    return _putenv_s(name, "");
+}
+#endif
+
 static int fails;
 #define CHECK(cond, ...)                                                       \
     do {                                                                       \
