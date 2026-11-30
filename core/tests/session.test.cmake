@@ -41,3 +41,36 @@ if(OSI_DISKS AND EXISTS "${OSI_DISKS}/os65d33.65d")
                    --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/os65d33.steps")
   set_tests_properties(os65d33 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL ON)
 endif()
+
+# The host at real speed: the prompt, the frame size, 60 Hz within 2% at both
+# clock speeds.
+osi_test(boot_smoke boot_smoke.c)
+add_test(NAME boot_smoke COMMAND boot_smoke)
+set_tests_properties(boot_smoke PROPERTIES TIMEOUT 60)
+
+# The external-FujiNet address field's parser.
+osi_session_test(hostport_test hostport_test.c)
+add_test(NAME hostport COMMAND hostport_test)
+
+# External FujiNet: the card dials a stand-in listener and no built-in runtime
+# is started. SKIPs (77) on Windows (POSIX sockets).
+osi_session_test(external_test external_test.c)
+add_test(NAME external COMMAND external_test)
+set_tests_properties(external PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+# The audio ring: rate control, the prime gate, the emergency trim.
+osi_test(audioring_test audioring_test.c)
+add_test(NAME audioring COMMAND audioring_test)
+
+# The Help covers the contexts, the settings, the prompt, the shortcuts.
+osi_session_test(help_test help_test.c)
+add_test(NAME help COMMAND help_test)
+
+# The Controllers window's layout: every key once, no overlaps, the hit test,
+# the stick's gesture.
+osi_session_test(controls_test controls_test.c)
+add_test(NAME controls COMMAND controls_test)
+
+# The bindings: positional defaults, joysticks, BREAK, steal, persistence.
+osi_session_test(bindings_test bindings_test.c)
+add_test(NAME bindings COMMAND bindings_test)

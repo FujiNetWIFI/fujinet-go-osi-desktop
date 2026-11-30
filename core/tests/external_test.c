@@ -1,6 +1,6 @@
 /*
  * external_test -- "Use external FujiNet": the session starts no runtime of
- * its own and its cartridge dials the address in the settings, here a
+ * its own and its card dials the address in the settings, here a
  * stand-in listener on a spare loopback port. A bad address refuses to
  * start.
  *
@@ -87,7 +87,7 @@ int main(void)
             waited += 100;
         if (pfd.revents & POLLIN)
             conn = accept(lsock, NULL, NULL);
-        check(conn >= 0, "the cartridge dialed the stand-in listener");
+        check(conn >= 0, "the card dialed the stand-in listener");
     }
 
     if (conn >= 0) close(conn);

@@ -39,14 +39,14 @@ static void refuses(const char *text)
 
 int main(void)
 {
-    accepts("", "127.0.0.1", 11526);
-    accepts("   ", "127.0.0.1", 11526);
-    accepts(NULL, "127.0.0.1", 11526);
+    accepts("", "127.0.0.1", 11528);
+    accepts("   ", "127.0.0.1", 11528);
+    accepts(NULL, "127.0.0.1", 11528);
     accepts("65300", "127.0.0.1", 65300);
     accepts("192.168.1.20:9985", "192.168.1.20", 9985);
     accepts("  127.0.0.1:1  ", "127.0.0.1", 1);
     accepts("localhost:65535", "localhost", 65535);
-    accepts("fujinet.local:11526", "fujinet.local", 11526);
+    accepts("fujinet.local:11528", "fujinet.local", 11528);
     accepts("my-box_2:80", "my-box_2", 80);
 
     refuses("0");
@@ -54,15 +54,15 @@ int main(void)
     refuses("-5");
     refuses("abc");
     refuses("127.0.0.1:");
-    refuses(":11526");
+    refuses(":11528");
     refuses("127.0.0.1:abc");
-    refuses("256.1.1.1:11526");
-    refuses("1.2.3:11526");
-    refuses("1.2.3.4.5:11526");
-    refuses("1.2.3.4:11526x");
-    refuses("bad host:11526");
-    refuses("a..b:11526");
-    refuses(".local:11526");
-    refuses("::1:11526");
+    refuses("256.1.1.1:11528");
+    refuses("1.2.3:11528");
+    refuses("1.2.3.4.5:11528");
+    refuses("1.2.3.4:11528x");
+    refuses("bad host:11528");
+    refuses("a..b:11528");
+    refuses(".local:11528");
+    refuses("::1:11528");
     return failures ? 1 : 0;
 }
