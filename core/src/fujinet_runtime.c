@@ -4,9 +4,9 @@
  * entry wrapper, tools/fujinet/support/fujinet_desktop_entry.cpp). Transposed
  * from the Intv port's fujinet_runtime.c by way of the SMS sibling.
  *
- * FujiNet listens on the BoIP port (OSISESSION_BOIP_PORT, 11526) and the
- * emulator's cart device dials into it; the web admin UI binds
- * OSISESSION_WEBUI_PORT (11527, via FUJINET_WEBUI_BIND).
+ * FujiNet listens on the BoIP port (OSISESSION_BOIP_PORT, 11528) and the
+ * emulator's FujiNet card dials into it; the web admin UI binds
+ * OSISESSION_WEBUI_PORT (11529, via FUJINET_WEBUI_BIND).
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later

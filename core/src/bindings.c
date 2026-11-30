@@ -2,14 +2,16 @@
  * bindings -- the remappable key/gamepad table, the keyboard translator,
  * and every name the bindings editor and the settings store need.
  *
- * One flat target table (osisession.h's OSI_TARGET_* indices): per player (1,
- * then 2) the hand controller's eight contacts (the action number is the
- * hardware bit), the console's four numbered buttons, its RESET, then the
- * session's own actions: 23 in all.
- * Each target holds at most one keysym and one gamepad button. Rebinding
- * STEALS -- a key drives exactly one target, because one keystroke doing
- * two things is worse than losing the old binding: the second effect is
- * invisible until it matters.
+ * One flat target table (osisession.h's OSI_TARGET_* indices): the 64
+ * positions of the keyboard matrix (the 53 with a key are bindable), the two
+ * joysticks' five contacts, BREAK, then the session's own actions. Each
+ * target holds at most one keysym and one gamepad button. Rebinding STEALS --
+ * a key drives exactly one target, because one keystroke doing two things is
+ * worse than losing the old binding: the second effect is invisible until it
+ * matters.
+ *
+ * The keys' bindings are used in POSITIONAL key mode; in TYPING mode only the
+ * joysticks', BREAK's and the system actions' are (input.c).
  *
  * Seeds its defaults LAZILY so the table is usable with no session behind
  * it: a unit test with no settings store gets the documented default map.
@@ -56,60 +58,51 @@ static void seed_button(int target, int button)
     s_defaults[target].button = button;
 }
 
-/* The defaults. Player 1, the right controller: the arrow keys tilt the stick,
- * Z and X twist it (counter-clockwise, clockwise), C pulls the knob up and
- * Space pushes it down. Player 2, the left controller: the numeric keypad's
- * 8 2 4 6 tilt it (forward, back, left, right), 7 and 9 twist, . pulls and 0
- * pushes. The console's buttons 1-4 (TIME, MODE, HOLD, START) are the
- * number keys 1 2 3 4, F1 is RESET (MAME's) and Escape is Reset to CONFIG.
- * F5/F7/F8/F9/F11/F12 are the family's window and debugger keys and stay free
- * of the machine.
+/* The defaults, by position on a US host keyboard. The C1P's row of digits
+ * is the host's, its ":" and "-" keys sit on the host's - and =, RUB OUT on
+ * Backspace; ESC on Escape, LINE FEED on [, RETURN on Return, REPEAT on \;
+ * CTRL on Ctrl, SHIFT LOCK on Caps Lock, the SHIFTs on the SHIFTs; the C1P's
+ * ; , . / on the host's. BREAK is Pause (Break). Joystick 1 is the arrow keys
+ * with Right Alt to fire. F1, F5, F7-F9, F11 and F12 are the family's window
+ * and debugger keys and stay free of the machine.
  *
- * Gamepad, the same on both players: the D-pad tilts the stick (the left
- * analog stick does too: gamepad_sdl.c), LB and RB twist, East pulls, South
- * pushes. The console's buttons go on West (TIME), Back (MODE), North (HOLD)
- * and Start (START). With "right_stick" on the right analog stick is the
- * knob's other axes too. */
+ * Gamepads: the D-pad and the left stick are a joystick's directions
+ * (gamepad_sdl.c), South fires; a pad's buttons reach its own joystick. */
 static void compute_defaults_locked(void)
 {
-    static const struct { int act; uint32_t key; int button; } p1[OSI_ACT_PER_PORT] = {
-        { OSI_ACT_RIGHT,     OSI_KEYSYM_RIGHT, OSI_PAD_BTN_DPAD_RIGHT },
-        { OSI_ACT_LEFT,      OSI_KEYSYM_LEFT,  OSI_PAD_BTN_DPAD_LEFT },
-        { OSI_ACT_BACK,      OSI_KEYSYM_DOWN,  OSI_PAD_BTN_DPAD_DOWN },
-        { OSI_ACT_FORWARD,   OSI_KEYSYM_UP,    OSI_PAD_BTN_DPAD_UP },
-        { OSI_ACT_TWIST_CCW, 'z',              OSI_PAD_BTN_LEFT_SHOULDER },
-        { OSI_ACT_TWIST_CW,  'x',              OSI_PAD_BTN_RIGHT_SHOULDER },
-        { OSI_ACT_PULL,      'c',              OSI_PAD_BTN_EAST },
-        { OSI_ACT_PUSH,      OSI_KEYSYM_SPACE, OSI_PAD_BTN_SOUTH },
+    static const struct { int row, col; uint32_t key; } keys[] = {
+        {0, 0, OSI_KEYSYM_CAPS_LOCK}, {0, 1, OSI_KEYSYM_RSHIFT}, {0, 2, OSI_KEYSYM_LSHIFT},
+        {0, 5, OSI_KEYSYM_ESCAPE}, {0, 6, OSI_KEYSYM_LCTRL}, {0, 7, '\\'},
+        {1, 1, 'p'}, {1, 2, ';'}, {1, 3, '/'}, {1, 4, OSI_KEYSYM_SPACE}, {1, 5, 'z'},
+        {1, 6, 'a'}, {1, 7, 'q'},
+        {2, 1, ','}, {2, 2, 'm'}, {2, 3, 'n'}, {2, 4, 'b'}, {2, 5, 'v'}, {2, 6, 'c'}, {2, 7, 'x'},
+        {3, 1, 'k'}, {3, 2, 'j'}, {3, 3, 'h'}, {3, 4, 'g'}, {3, 5, 'f'}, {3, 6, 'd'}, {3, 7, 's'},
+        {4, 1, 'i'}, {4, 2, 'u'}, {4, 3, 'y'}, {4, 4, 't'}, {4, 5, 'r'}, {4, 6, 'e'}, {4, 7, 'w'},
+        {5, 3, OSI_KEYSYM_RETURN}, {5, 4, '['}, {5, 5, 'o'}, {5, 6, 'l'}, {5, 7, '.'},
+        {6, 2, OSI_KEYSYM_BACKSPACE}, {6, 3, '='}, {6, 4, '-'}, {6, 5, '0'}, {6, 6, '9'},
+        {6, 7, '8'},
+        {7, 1, '7'}, {7, 2, '6'}, {7, 3, '5'}, {7, 4, '4'}, {7, 5, '3'}, {7, 6, '2'}, {7, 7, '1'},
     };
-    static const uint32_t p2_keys[OSI_ACT_PER_PORT] = {
-        OSI_KEYSYM_KP_6, OSI_KEYSYM_KP_4, OSI_KEYSYM_KP_2, OSI_KEYSYM_KP_8,
-        OSI_KEYSYM_KP_7, OSI_KEYSYM_KP_9, OSI_KEYSYM_KP_PERIOD, OSI_KEYSYM_KP_0,
+    static const uint32_t joy1[OSI_JOY_PER_PORT] = {
+        OSI_KEYSYM_UP, OSI_KEYSYM_DOWN, OSI_KEYSYM_LEFT, OSI_KEYSYM_RIGHT, OSI_KEYSYM_RALT,
     };
-    static const uint32_t key_keys[OSI_KEY_COUNT] = { '1', '2', '3', '4' };
-    static const int key_buttons[OSI_KEY_COUNT] = {
-        OSI_PAD_BTN_WEST, OSI_PAD_BTN_BACK, OSI_PAD_BTN_NORTH, OSI_PAD_BTN_START,
+    static const int pad[OSI_JOY_PER_PORT] = {
+        OSI_PAD_BTN_DPAD_UP, OSI_PAD_BTN_DPAD_DOWN, OSI_PAD_BTN_DPAD_LEFT, OSI_PAD_BTN_DPAD_RIGHT,
+        OSI_PAD_BTN_SOUTH,
     };
-    int t, a, k;
 
-    for (t = 0; t < OSI_TARGET_COUNT; t++) {
+    for (int t = 0; t < OSI_TARGET_COUNT; t++) {
         s_defaults[t].keysym = 0;
         s_defaults[t].button = OSI_PAD_BTN_NONE;
     }
-
-    for (a = 0; a < OSI_ACT_PER_PORT; a++) {
-        seed_key(OSI_TARGET_PORT(0, p1[a].act), p1[a].key);
-        seed_key(OSI_TARGET_PORT(1, p1[a].act), p2_keys[p1[a].act]);
-        seed_button(OSI_TARGET_PORT(0, p1[a].act), p1[a].button);
-        seed_button(OSI_TARGET_PORT(1, p1[a].act), p1[a].button);
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++)
+        seed_key(OSI_TARGET_KEY(keys[i].row, keys[i].col), keys[i].key);
+    for (int a = 0; a < OSI_JOY_PER_PORT; a++) {
+        seed_key(OSI_TARGET_JOY(0, a), joy1[a]);
+        seed_button(OSI_TARGET_JOY(0, a), pad[a]);
+        seed_button(OSI_TARGET_JOY(1, a), pad[a]);
     }
-    for (k = 0; k < OSI_KEY_COUNT; k++) {
-        seed_key(OSI_TARGET_KEY(k), key_keys[k]);
-        seed_button(OSI_TARGET_KEY(k), key_buttons[k]);
-    }
-
-    seed_key(OSI_TARGET_SWITCH(OSI_SW_RESET), OSI_KEYSYM_F1);
-    seed_key(OSI_TARGET_SYSACT(OSI_SYSACT_RESET_CONFIG), OSI_KEYSYM_ESCAPE);
+    seed_key(OSI_TARGET_BREAK, OSI_KEYSYM_PAUSE);
 }
 
 static uint32_t fold(uint32_t keysym)
@@ -204,9 +197,18 @@ int osisession_target_for_key(osisession *s, uint32_t keysym)
     return t;
 }
 
-/* Gamepad buttons are scoped to the pad's port: the same button index is
- * free to mean different things on different ports, so only that port's
- * targets and the machine-wide switches/actions are searched. */
+/* The joystick a target belongs to, or -1 for the machine-wide ones (keys,
+ * BREAK, the actions). */
+static int target_port(int t)
+{
+    if (t >= OSI_TARGET_JOY(0, 0) && t < OSI_TARGET_BREAK)
+        return (t - OSI_TARGET_JOY(0, 0)) / OSI_JOY_PER_PORT;
+    return -1;
+}
+
+/* Gamepad buttons are scoped to the pad's joystick: the same button index is
+ * free to mean different things on the two, so only that joystick's targets
+ * and the machine-wide ones are searched. */
 int osisession_target_for_button(osisession *s, int port, int button)
 {
     int t, found = -1;
@@ -215,14 +217,14 @@ int osisession_target_for_button(osisession *s, int port, int button)
     pthread_mutex_lock(&s_lock);
     ensure_seeded_locked();
     if (port < 0 || port >= OSI_PLAYERS) port = 0;
-    for (t = 0; t < OSI_ACT_PER_PORT; t++)
-        if (s_table[OSI_TARGET_PORT(port, t)].button == button) {
-            found = OSI_TARGET_PORT(port, t);
+    for (t = 0; t < OSI_JOY_PER_PORT; t++)
+        if (s_table[OSI_TARGET_JOY(port, t)].button == button) {
+            found = OSI_TARGET_JOY(port, t);
             break;
         }
     if (found < 0)
-        for (t = OSI_PLAYERS * OSI_ACT_PER_PORT; t < OSI_TARGET_COUNT; t++)
-            if (s_table[t].button == button) { found = t; break; }
+        for (t = 0; t < OSI_TARGET_COUNT; t++)
+            if (target_port(t) < 0 && s_table[t].button == button) { found = t; break; }
     pthread_mutex_unlock(&s_lock);
     return found;
 }
@@ -281,18 +283,18 @@ void osisession_binding_set_button(osisession *s, int target, int button,
                                      char *stolen, int stolensz)
 {
     int victims[OSI_TARGET_COUNT], nvictims = 0, t;
-    int port = target / OSI_ACT_PER_PORT;   /* 2 and up: buttons, RESET, actions */
+    int port = target_port(target);
     (void)s;
     if (target < 0 || target >= OSI_TARGET_COUNT) return;
     pthread_mutex_lock(&s_lock);
     ensure_seeded_locked();
     if (button != OSI_PAD_BTN_NONE) {
         for (t = 0; t < OSI_TARGET_COUNT; t++) {
-            int tport = t / OSI_ACT_PER_PORT;
-            /* steal only within the same scope: this port, or the
+            int tport = target_port(t);
+            /* steal only within the same scope: this joystick, or the
              * machine-wide targets, which every pad reaches */
             if (t != target && s_table[t].button == button
-                && (tport == port || tport >= OSI_PLAYERS || port >= OSI_PLAYERS)) {
+                && (tport == port || tport < 0 || port < 0)) {
                 s_table[t].button = OSI_PAD_BTN_NONE;
                 victims[nvictims++] = t;
             }
@@ -317,59 +319,41 @@ void osisession_bindings_reset(osisession *s)
 
 /* ---- names ---------------------------------------------------------------- */
 
-static const char *const act_names[OSI_ACT_PER_PORT] = {
-    "Right", "Left", "Back", "Forward", "Twist CCW", "Twist CW", "Pull", "Push",
-};
-static const char *const switch_names[OSI_SW_COUNT] = {
-    "RESET",
+static const char *const joy_names[OSI_JOY_PER_PORT] = {
+    "Up", "Down", "Left", "Right", "Fire",
 };
 static const char *const sysact_names[OSI_SYSACT_COUNT] = {
-    "Reset to CONFIG", "Debugger Stop",
+    "Debugger Stop", "Power Cycle",
 };
-
-/* A console button's name: "1 TIME". */
-static const char *key_name(int key, char *buf, size_t bufsz)
-{
-    const char *label = osisession_key_label(OSI_MACHINE_OSI, key);
-    const char *legend = osisession_key_legend(OSI_MACHINE_OSI, key);
-    if (!label) {
-        snprintf(buf, bufsz, "%d", key);
-        return buf;
-    }
-    snprintf(buf, bufsz, "%s %s", label, legend ? legend : "");
-    return buf;
-}
 
 const char *osi_target_name(int target)
 {
     static char buf[64];
-    char kbuf[32];
-    if (target < 0 || target >= OSI_TARGET_COUNT) return "";
-    if (target < OSI_PLAYERS * OSI_ACT_PER_PORT) {
-        snprintf(buf, sizeof buf, "Player %d: %s", target / OSI_ACT_PER_PORT + 1,
-                 act_names[target % OSI_ACT_PER_PORT]);
+    if (!osi_target_valid(target)) return "";
+    if (target < OSI_KEY_TARGETS) {
+        snprintf(buf, sizeof buf, "Key: %s",
+                 osi_key_name(target / OSI_KEY_COLS, target % OSI_KEY_COLS));
         return buf;
     }
-    target -= OSI_PLAYERS * OSI_ACT_PER_PORT;
-    if (target < OSI_KEY_COUNT) {
-        snprintf(buf, sizeof buf, "Console: %s", key_name(target, kbuf, sizeof kbuf));
+    if (target < OSI_TARGET_BREAK) {
+        int j = target - OSI_TARGET_JOY(0, 0);
+        snprintf(buf, sizeof buf, "Joystick %d: %s", j / OSI_JOY_PER_PORT + 1,
+                 joy_names[j % OSI_JOY_PER_PORT]);
         return buf;
     }
-    target -= OSI_KEY_COUNT;
-    if (target < OSI_SW_COUNT) return switch_names[target];
-    return sysact_names[target - OSI_SW_COUNT];
+    if (target == OSI_TARGET_BREAK) return "BREAK";
+    return sysact_names[target - OSI_TARGET_SYSACT(0)];
 }
 
 const char *osi_target_short_name(int target)
 {
-    static char buf[32];
-    if (target < 0 || target >= OSI_TARGET_COUNT) return "";
-    if (target < OSI_PLAYERS * OSI_ACT_PER_PORT) return act_names[target % OSI_ACT_PER_PORT];
-    target -= OSI_PLAYERS * OSI_ACT_PER_PORT;
-    if (target < OSI_KEY_COUNT) return key_name(target, buf, sizeof buf);
-    target -= OSI_KEY_COUNT;
-    if (target < OSI_SW_COUNT) return switch_names[target];
-    return sysact_names[target - OSI_SW_COUNT];
+    if (!osi_target_valid(target)) return "";
+    if (target < OSI_KEY_TARGETS)
+        return osi_key_name(target / OSI_KEY_COLS, target % OSI_KEY_COLS);
+    if (target < OSI_TARGET_BREAK)
+        return joy_names[(target - OSI_TARGET_JOY(0, 0)) % OSI_JOY_PER_PORT];
+    if (target == OSI_TARGET_BREAK) return "BREAK";
+    return sysact_names[target - OSI_TARGET_SYSACT(0)];
 }
 
 static const char *const pad_button_names[OSI_PAD_BTN_COUNT] = {
@@ -432,6 +416,7 @@ int osisession_keysym_name(uint32_t keysym, char *dst, int dstsz)
     case 0xff55: name = "Page Up"; break;
     case 0xff56: name = "Page Down"; break;
     case 0xffe5: name = "Caps Lock"; break;
+    case 0xff13: name = "Pause"; break;
     default: break;
     }
     if (name) return snprintf(dst, (size_t)dstsz, "%s", name);
@@ -454,7 +439,7 @@ int osisession_keysym_name(uint32_t keysym, char *dst, int dstsz)
     return snprintf(dst, (size_t)dstsz, "Key 0x%X", keysym);
 }
 
-/* ---- the keyboard translator --------------------------------------------- */
+/* ---- the system actions' keys ------------------------------------------- */
 
 int osisession_key_sysaction(osisession *s, uint32_t keysym)
 {
@@ -462,43 +447,4 @@ int osisession_key_sysaction(osisession *s, uint32_t keysym)
     t = osisession_target_for_key(s, keysym);
     if (t < OSI_TARGET_SYSACT(0)) return -1;
     return t - OSI_TARGET_SYSACT(0);
-}
-
-int osisession_key(osisession *s, uint32_t keysym, int down)
-{
-    uint32_t folded = fold(keysym);
-    int t;
-
-    if (!s) return 0;
-    if (down) {
-        int hit = 0;
-        /* every target the key drives; a system action is the frontend's
-         * to fire and is not a machine input */
-        pthread_mutex_lock(&s_lock);
-        ensure_seeded_locked();
-        for (t = 0; t < OSI_TARGET_SYSACT(0); t++) {
-            if (s_table[t].keysym != folded) continue;
-            hit = 1;
-            if (s->held_keysym[t] == folded) continue;  /* auto-repeat */
-            s->held_keysym[t] = folded;
-            pthread_mutex_unlock(&s_lock);
-            osisession_press(s, t, 1);
-            pthread_mutex_lock(&s_lock);
-        }
-        pthread_mutex_unlock(&s_lock);
-        return hit;
-    }
-    {
-        int hit = 0;
-        /* remembered by the key, so a release clears exactly what its press
-         * asserted even if the binding changed in between */
-        for (t = 0; t < OSI_TARGET_COUNT; t++) {
-            if (s->held_keysym[t] == folded) {
-                s->held_keysym[t] = 0;
-                osisession_press(s, t, 0);
-                hit = 1;
-            }
-        }
-        return hit;
-    }
 }

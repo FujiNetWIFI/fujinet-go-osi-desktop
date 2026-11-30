@@ -205,16 +205,16 @@ void osisession_set_volume(osisession *s, int percent);
  * OUT"), NULL for a matrix position with no key. Row 0 holds the modifiers. */
 #define OSI_KEY_ROWS 8
 #define OSI_KEY_COLS 8
-#define OSI_KEY_SHIFT_LOCK  0, 0       /* latching: each press toggles it */
-#define OSI_KEY_RSHIFT      0, 1
-#define OSI_KEY_LSHIFT      0, 2
-#define OSI_KEY_ESC         0, 5
-#define OSI_KEY_CTRL        0, 6
-#define OSI_KEY_REPEAT      0, 7
-#define OSI_KEY_RETURN      5, 3
-#define OSI_KEY_LINE_FEED   5, 4
-#define OSI_KEY_RUB_OUT     6, 2
-#define OSI_KEY_SPACE       1, 4
+#define OSI_TARGET_SHIFT_LOCK OSI_TARGET_KEY(0, 0)   /* latching: each press toggles it */
+#define OSI_TARGET_RSHIFT     OSI_TARGET_KEY(0, 1)
+#define OSI_TARGET_LSHIFT     OSI_TARGET_KEY(0, 2)
+#define OSI_TARGET_ESC        OSI_TARGET_KEY(0, 5)
+#define OSI_TARGET_CTRL       OSI_TARGET_KEY(0, 6)
+#define OSI_TARGET_REPEAT     OSI_TARGET_KEY(0, 7)
+#define OSI_TARGET_RETURN     OSI_TARGET_KEY(5, 3)
+#define OSI_TARGET_LINE_FEED  OSI_TARGET_KEY(5, 4)
+#define OSI_TARGET_RUB_OUT    OSI_TARGET_KEY(6, 2)
+#define OSI_TARGET_SPACE      OSI_TARGET_KEY(1, 4)
 const char *osi_key_name(int row, int col);
 /* What the key prints shifted (or NULL): "!" for 1, "+" for ";". */
 const char *osi_key_shifted(int row, int col);

@@ -29,9 +29,9 @@ add_test(NAME pad_assign COMMAND pad_assign_test)
 # here so a module can land with its tests without touching this file.
 file(GLOB _osi_test_fragments "${CMAKE_CURRENT_SOURCE_DIR}/*.test.cmake")
 list(SORT _osi_test_fragments)
-if(OSI_CORE_ONLY)
+if(OSI_CORE_ONLY OR NOT OSI_DEBUGGER_SOURCES)
   # the debugger's tests need the debugger, which this build leaves out
-  list(FILTER _osi_test_fragments EXCLUDE REGEX "debugger\\.test\\.cmake$")
+  list(FILTER _osi_test_fragments EXCLUDE REGEX "(debugger|vidtab)\\.test\\.cmake$")
 endif()
 foreach(_frag IN LISTS _osi_test_fragments)
   include("${_frag}")

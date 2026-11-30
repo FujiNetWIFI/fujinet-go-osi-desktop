@@ -67,7 +67,7 @@ set(OSI_EMU_SOURCES
 
 option(OSI_CORE_ONLY "Build only the emulator and its machine-level tests (no debugger, no session)" OFF)
 set(OSI_DEBUGGER_SOURCES)
-if(NOT OSI_CORE_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/debugger/vidview.c")
+if(NOT OSI_CORE_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/debugger/debugger.c")
   foreach(_f debugger.c expr.c fujitrace.c prompt.c symbols.c symbols_builtin.c vidview.c
              memtools.c vidtab.c)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/debugger/${_f}")
@@ -113,7 +113,7 @@ set_property(SOURCE ${OSI_WARN_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
 
 # ---- osi_session: the frontend contract ----------------------------------
 if(NOT OSI_CORE_ONLY AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/session.c"
-   AND OSI_DEBUGGER_SOURCES)
+   AND (OSI_DEBUGGER_SOURCES OR OSI_DEBUG_SHIM))
   find_package(SDL3 CONFIG QUIET)
   if(NOT SDL3_FOUND)
     message(STATUS "osi_session: SDL3 not found -- building the core and its "

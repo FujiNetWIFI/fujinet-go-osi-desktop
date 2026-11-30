@@ -30,8 +30,6 @@ typedef struct setting_kv {
 struct osisession {
     char config_dir[OSI_PATH_MAX];
     char data_dir[OSI_PATH_MAX];
-    char carts_dir[OSI_PATH_MAX];
-    char roms_dir[OSI_PATH_MAX];       /* <data>/roms: the imported BIOS */
     char settings_file[OSI_PATH_MAX];
 
     setting_kv *settings;
@@ -60,34 +58,18 @@ struct osisession {
 
     /* the running configuration */
     osisession_start_opts opts;
-    char cart_path[OSI_PATH_MAX];
     int run_machine;                   /* osi_machine the host was started with */
-    int run_game;                      /* the slot holds a game's own cartridge
-                                        * (a mapper), not the FujiNet cartridge */
-    int run_bios;                      /* OSI_ROM_SL31253 / _SL90025, -1: the stand-in */
-    int refused_bios;                  /* a game was refused for want of the BIOS
-                                        * (cleared by the next power cycle) */
-    char refused_why[256];
     /* keys the keyboard currently holds, by target, so a release clears
      * exactly what its press asserted even if the binding changed meanwhile */
     uint32_t held_keysym[OSI_TARGET_COUNT];
+    int key_mode;                      /* osi_keymode */
 
-    /* What drives each controller contact, console button and RESET, one bit
-     * per source (SRC_*), so that letting go of one source never releases
-     * another's. input_mtx covers these arrays and the calls that hand the
-     * result to the host. */
+    /* What holds each target down, one bit per source (SRC_*), so that
+     * letting go of one source never releases another's. input_mtx covers
+     * these and the calls that hand the result to the host. */
     pthread_mutex_t input_mtx;
-    uint32_t pad_src[OSI_PLAYERS][OSI_ACT_PER_PORT];
-    uint32_t key_src[OSI_KEY_COUNT];
-    uint32_t sw_src[OSI_SW_COUNT];
-
-    /* twist pulses (the wheel): each held until the machine has run this many
-     * frames (0: not pulsing); a small thread lets them go (input.c) */
-    uint64_t pulse_until[OSI_PLAYERS][2];
-    pthread_t pulse_thread;
-    pthread_cond_t pulse_cond;
-    int pulse_thread_up;
-    int pulse_quit;
+    uint32_t src[OSI_TARGET_COUNT];
+    unsigned pointer_joy[OSI_PLAYERS];
 
     void *audio;              /* audio_sdl.c state, NULL until started */
     void *gamepad;            /* gamepad_sdl.c state, NULL until started */
@@ -117,11 +99,10 @@ const char *paths_resolve(const char *path, char *buf, size_t bufsz);
 int paths_provision_fujinet(struct osisession *s);
 
 void session_set_error(struct osisession *s, const char *fmt, ...);
-/* A cartridge image from a file or a zip of one: malloc'd (caller frees),
- * or NULL with why. */
-uint8_t *session_read_cart(const char *path, uint32_t *len, char *why, int whysz);
-/* 1 if the FujiNet cartridge can serve the image (plans it), else 0 and why. */
-int  session_cart_plan_check(const char *path, char *why, int whysz);
+/* A file's bytes, or the one entry of a zip of one with an extension from
+ * `exts` (".65d .os5"): malloc'd (caller frees), NULL with why. */
+uint8_t *session_read_file(const char *path, const char *const *exts, uint32_t max,
+                           uint32_t *len, char *entry_name, int namesz, char *why, int whysz);
 
 /* fujinet_runtime.c */
 int  fujinet_start(struct osisession *s);
@@ -130,9 +111,8 @@ void fujinet_stop(struct osisession *s);
  * first dial-out finds the listener. Returns 0 once up, -1 on timeout. */
 int  fujinet_wait_for_boip(struct osisession *s, int timeout_ms);
 
-/* Who is holding an input down (the bits of the *_src arrays): the keyboard
- * and the controllers window's buttons together, the pointer's own drag
- * (osisession_pointer_set), a wheel pulse, and for each gamepad (by the stable
+/* Who is holding an input down (the bits of src[]): the keyboard, the
+ * Controllers window's pointer, and for each gamepad (by the stable
  * owner number its slot was given, 0 to OSI_MAX_PADS - 1) its buttons and its
  * analog sticks / hat separately. So letting go of one never releases
  * another, even two pads or two buttons bound to the one key. */
@@ -146,28 +126,15 @@ int  fujinet_wait_for_boip(struct osisession *s, int timeout_ms);
 /* paths.c: mkdir -p. */
 int paths_mkdir_p(const char *path);
 
-/* roms.c */
-/* The BIOS bytes, malloc'd (caller frees), or NULL when the item is not in the
- * ROM directory (or embedded). */
-uint8_t *roms_load(struct osisession *s, int id, uint32_t *size);
-/* Copies a developer build's embedded images into the ROM directory on first
- * run (WITH_OSI_ROMS=ON); nothing in a shipped build. */
-void roms_provision_embedded(struct osisession *s);
-/* The first half that runs on `machine` under `choice` (a osi_bios_choice),
- * or -1 for the stand-in; and whether sl31254 is there too. */
-int  roms_bios_for(struct osisession *s, int machine, int choice);
-int  roms_import_ex(struct osisession *s, const char *path, char *msg, int msgsz,
-                    char *first_dest, int destsz);
-
-/* input.c: the controllers, the console's buttons and RESET, from every
- * source. */
+/* input.c: the keys, the joysticks and BREAK, from every source; typing. */
 void input_init(struct osisession *s);
 /* Let go of every source and tell the host (a start). */
 void input_clear(struct osisession *s);
 /* A power cycle replaced the machine: hand it what is still held. */
 void input_after_power_cycle(struct osisession *s);
-/* Stop the pulse thread, if it is up (stop / free). */
 void input_stop(struct osisession *s);
+/* One source's hold on a target (the bits of src[]). */
+void input_set(struct osisession *s, int target, uint32_t source, int down);
 
 /* audio_sdl.c */
 int  audio_start(struct osisession *s);
@@ -177,9 +144,9 @@ void audio_stop(struct osisession *s);
 int  gamepad_start(struct osisession *s);
 void gamepad_stop(struct osisession *s);
 /* Called by the gamepad thread for the pad that owns `owner`. press: a pad
- * button drives a target (a controller contact, a console button, RESET) --
- * the pad's SRC_PAD source. stick: an analog stick or hat drives a controller
- * contact -- its SRC_STICK source. */
+ * button drives a target (a joystick contact, a key, BREAK) -- the pad's
+ * SRC_PAD source. stick: an analog stick or hat drives a joystick direction
+ * (osi_joy) -- its SRC_STICK source. */
 void session_gamepad_press(struct osisession *s, int owner, int target, int down);
 void session_gamepad_stick(struct osisession *s, int owner, int port, int act, int down);
 /* Called by the gamepad thread on a connect/disconnect. */

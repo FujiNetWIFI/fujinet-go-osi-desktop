@@ -1,242 +1,174 @@
 /*
- * controls -- the on-screen controllers: one layout for every toolkit, its hit
- * test, the stick's gesture maths and the label every console button has.
+ * controls.c -- the Controllers window's layout, the same for every toolkit
+ * (osisession.h): the C1P's keyboard as the user's photo of their machine has
+ * it, and the two joysticks the 600 board wires into the matrix.
  *
- * The Channel F has no keyboard. Its console has four numbered buttons (1
- * TIME, 2 MODE, 3 HOLD, 4 START; bit n-1 of port 0) and a RESET, and each of
- * its two hand controllers is one knob with four axes (osisession.h):
- * tilted eight ways, twisted either way, pulled up and pushed down. The
- * window draws the console's panel across the top, the LEFT controller
- * (Player 2) on the left and the RIGHT controller (Player 1) on the right;
- * each controller twice, as two views of the same knob:
+ * Units: 1.0 is the pitch of one key. The keyboard sits on the putty deck
+ * under the aluminium CHALLENGER 1P nameplate, five rows staggered as on the
+ * case:
  *
- *   from above   the STICK: a disc, FORWARD (away from the player) at the top,
- *                BACK at the bottom, RIGHT on the right. The knob cap is the
- *                inner half of the disc; round it, eight DIRECTION wedges.
- *                The TWIST arrows sit either side of the disc (counter-
- *                clockwise on the left).
- *   from the side  PULL above, PUSH below, the handle between them (SIDE:
- *                drawn, its knob rises and sinks with the axis).
+ *   !1 "2 #3 $4 %5 &6 '7 (8 )9 0 *: =- RUB OUT
+ *   ESC Q W E R T Y U I O P LINE FEED RETURN
+ *   CTRL A S D F G H J K L +; SHIFT LOCK REPEAT     BREAK
+ *   SHIFT Z X C V B N M <, >. ?/ SHIFT
+ *          [            space            ]
  *
- * Units: a console button's width is 1.0. The extents are the controls'
- * bounding box; a toolkit adds its own margin. A button's legend ("TIME") is
- * drawn centred just below its cap (the layout leaves 0.7 for it), and
- * RESET's label sits there too, in the accent colour.
- *
- * Wedges are annular sectors, so their rectangles are only bounding boxes: a
- * toolkit paints a wedge as the sector of the STICK disc whose direction is
- * its act_mask, between half the disc's radius and all of it, and uses
- * osisession_controls_hit (exact shapes) for hit testing.
+ * Below the deck, each joystick is four arrows round its stick (drag from the
+ * middle for the diagonals) and a fire button.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #include <math.h>
-#include <pthread.h>
-#include <stddef.h>
+#include <string.h>
 
 #include "osisession.h"
 
-#define PI_F 3.14159265358979f
+#define PI_F 3.14159265f
+#define MAX_CONTROLS 96
+#define KEY 0.92f                 /* a key's face; the rest of the pitch is gap */
 
-/* ---- geometry (layout units) ------------------------------------------------ */
-
-#define BTN       1.0f
-#define PANEL_Y   0.0f
-#define PANEL_H   (BTN + 0.7f)                 /* the cap and its legend */
-#define BLOCK_W   8.8f
-#define BLOCK_GAP 0.8f
-#define BLOCK_Y   (PANEL_H + 0.6f)
-#define TWIST_W   1.1f
-#define DISC_D    4.0f
-#define DISC_R    (DISC_D / 2)
-#define SIDE_W    1.8f
-#define VIEW_Y    0.9f                         /* below the caption */
-#define VIEW_H    4.0f
-
-#define N_PANEL   5                            /* RESET and the four buttons */
-#define N_CTL     15                           /* per controller */
-#define N_TOTAL   (N_PANEL + 2 * N_CTL)
-
-static osi_control g_layout[N_TOTAL];
-/* the exact shape of the round parts, parallel to g_layout */
-typedef struct {
-    float cx, cy;          /* the disc's centre */
-    float r0, r1;          /* the ring (wedges); a STICK is a disc of r1 */
-    int sector;            /* wedges: 0..7, 0 = RIGHT, counter-clockwise on screen */
-} shape;
-static shape g_shape[N_TOTAL];
+static osi_control g_layout[MAX_CONTROLS];
+static int g_n;
 static float g_w, g_h;
-static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static int g_built;
 
-/* The eight sectors in order round the disc from RIGHT, counter-clockwise as
- * drawn (so FORWARD, at the top, is 2). */
-static const unsigned k_sector_acts[8] = {
-    1u << OSI_ACT_RIGHT,
-    (1u << OSI_ACT_FORWARD) | (1u << OSI_ACT_RIGHT),
-    1u << OSI_ACT_FORWARD,
-    (1u << OSI_ACT_FORWARD) | (1u << OSI_ACT_LEFT),
-    1u << OSI_ACT_LEFT,
-    (1u << OSI_ACT_BACK) | (1u << OSI_ACT_LEFT),
-    1u << OSI_ACT_BACK,
-    (1u << OSI_ACT_BACK) | (1u << OSI_ACT_RIGHT),
-};
-static const char *const k_sector_names[8] = {
-    "Right", "Forward right", "Forward", "Forward left",
-    "Left", "Back left", "Back", "Back right",
-};
-
-static const char *const k_key_labels[OSI_KEY_COUNT] = { "1", "2", "3", "4" };
-static const char *const k_key_legends[OSI_KEY_COUNT] = { "TIME", "MODE", "HOLD", "START" };
-
-static int lowest_bit(unsigned mask)
+static void add(int kind, const char *label, const char *legend, int port, int target,
+                unsigned mask, float x, float y, float w, float h)
 {
-    int b = 0;
-    while (mask && !(mask & 1u)) { mask >>= 1; b++; }
-    return b;
-}
-
-static void add(int *n, int kind, const char *label, const char *legend, int port,
-                int target, unsigned acts, float x, float y, float w, float h)
-{
-    osi_control *c = &g_layout[*n];
+    osi_control *c = &g_layout[g_n++];
     c->kind = kind;
     c->label = label;
     c->legend = legend;
     c->port = port;
     c->target = target;
-    c->act_mask = acts;
-    c->x = x; c->y = y; c->w = w; c->h = h;
-    g_shape[*n].sector = -1;
-    (*n)++;
+    c->act_mask = mask;
+    c->x = x;
+    c->y = y;
+    c->w = w;
+    c->h = h;
 }
 
-/* The bounding box of the ring sector k round (cx, cy). */
-static void sector_box(float cx, float cy, float r0, float r1, int k,
-                       float *x, float *y, float *w, float *h)
+static void key(int row, int col, float x, float y, float w)
 {
-    float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
-    const float a0 = ((float)k * 45.0f - 22.5f) * PI_F / 180.0f;
-
-    for (int i = 0; i <= 8; i++) {
-        const float a = a0 + (float)i * (45.0f * PI_F / 180.0f) / 8.0f;
-        for (int j = 0; j < 2; j++) {
-            const float r = j ? r1 : r0;
-            const float px = cx + r * cosf(a), py = cy - r * sinf(a);
-            if (px < minx) minx = px;
-            if (px > maxx) maxx = px;
-            if (py < miny) miny = py;
-            if (py > maxy) maxy = py;
-        }
-    }
-    *x = minx; *y = miny; *w = maxx - minx; *h = maxy - miny;
+    const int t = OSI_TARGET_KEY(row, col);
+    const char *name = osi_key_name(row, col);
+    const char *label = name;
+    /* the space bar is blank; SHIFT is SHIFT on both sides */
+    if (row == 1 && col == 4)
+        label = "";
+    else if (row == 0 && (col == 1 || col == 2))
+        label = "SHIFT";
+    add(row == 0 && col == 0 ? OSI_CTL_LATCH : OSI_CTL_KEY, label, osi_key_shifted(row, col), -1,
+        t, 0, x, y, w * KEY + (w - 1.0f) * (1.0f - KEY), KEY);
 }
 
-static void controller(int *n, int port, float x0, float y0,
-                       const char *caption, const char *const side_labels[2])
+static void joystick(int port, float x, float y)
 {
-    const float yt = y0 + VIEW_Y;
-    const float dx = x0 + TWIST_W + 0.2f;      /* the disc's left edge */
-    const float cx = dx + DISC_R, cy = yt + VIEW_H / 2;
-    const float xs = x0 + BLOCK_W - SIDE_W;     /* the side view */
-    const int base = OSI_TARGET_PORT(port, 0);
-
-    add(n, OSI_CTL_CAPTION, caption, NULL, port, -1, 0, x0, y0, BLOCK_W, 0.7f);
-
-    add(n, OSI_CTL_STICK, "Stick", NULL, port, -1, 0, dx, yt, DISC_D, DISC_D);
-    g_shape[*n - 1] = (shape){ cx, cy, 0.0f, DISC_R, -1 };
-
-    for (int k = 0; k < 8; k++) {
-        const unsigned acts = k_sector_acts[k];
-        float x, y, w, h;
-        sector_box(cx, cy, DISC_R / 2, DISC_R, k, &x, &y, &w, &h);
-        add(n, OSI_CTL_DIRECTION, k_sector_names[k], NULL, port,
-            /* a diagonal drives two contacts: no single target */
-            (acts & (acts - 1)) ? -1 : base + lowest_bit(acts), acts, x, y, w, h);
-        g_shape[*n - 1] = (shape){ cx, cy, DISC_R / 2, DISC_R, k };
-    }
-
-    add(n, OSI_CTL_TWIST, "Twist CCW", NULL, port, base + OSI_ACT_TWIST_CCW,
-        1u << OSI_ACT_TWIST_CCW, x0, yt + 1.0f, TWIST_W, 2.0f);
-    add(n, OSI_CTL_TWIST, "Twist CW", NULL, port, base + OSI_ACT_TWIST_CW,
-        1u << OSI_ACT_TWIST_CW, dx + DISC_D + 0.2f, yt + 1.0f, TWIST_W, 2.0f);
-
-    add(n, OSI_CTL_AXIS, "PULL", NULL, port, base + OSI_ACT_PULL,
-        1u << OSI_ACT_PULL, xs, yt, SIDE_W, 1.2f);
-    add(n, OSI_CTL_SIDE, side_labels[0], side_labels[1], port, -1, 0,
-        xs, yt + 1.4f, SIDE_W, 1.2f);
-    add(n, OSI_CTL_AXIS, "PUSH", NULL, port, base + OSI_ACT_PUSH,
-        1u << OSI_ACT_PUSH, xs, yt + 2.8f, SIDE_W, 1.2f);
+    static const char *const caption[OSI_PLAYERS] = {"Joystick 1", "Joystick 2"};
+    add(OSI_CTL_CAPTION, caption[port], NULL, port, -1, 0, x, y, 4.0f, 0.6f);
+    /* the stick's base: a drag from its middle picks the direction */
+    add(OSI_CTL_STICK, "", NULL, port, -1, 0, x + 0.4f, y + 0.8f, 3.0f, 3.0f);
+    add(OSI_CTL_JOY_DIR, "▲", NULL, port, OSI_TARGET_JOY(port, OSI_JOY_UP),
+        1u << OSI_JOY_UP, x + 1.45f, y + 0.85f, 0.9f, 0.85f);
+    add(OSI_CTL_JOY_DIR, "▼", NULL, port, OSI_TARGET_JOY(port, OSI_JOY_DOWN),
+        1u << OSI_JOY_DOWN, x + 1.45f, y + 2.9f, 0.9f, 0.85f);
+    add(OSI_CTL_JOY_DIR, "◀", NULL, port, OSI_TARGET_JOY(port, OSI_JOY_LEFT),
+        1u << OSI_JOY_LEFT, x + 0.45f, y + 1.875f, 0.85f, 0.9f);
+    add(OSI_CTL_JOY_DIR, "▶", NULL, port, OSI_TARGET_JOY(port, OSI_JOY_RIGHT),
+        1u << OSI_JOY_RIGHT, x + 2.5f, y + 1.875f, 0.85f, 0.9f);
+    add(OSI_CTL_JOY_FIRE, "FIRE", NULL, port, OSI_TARGET_JOY(port, OSI_JOY_FIRE),
+        1u << OSI_JOY_FIRE, x + 4.0f, y + 1.6f, 1.4f, 1.4f);
 }
 
 static void build(void)
 {
-    static const char *const side[2] = { "Side view", NULL };
-    const float total_w = 2 * BLOCK_W + BLOCK_GAP;
-    const float panel_w = 2.0f + 3 * 1.6f + BTN;      /* RESET, then four buttons */
-    const float xp = (total_w - panel_w) / 2;
-    int n = 0;
+    const float left = 0.6f, top = 2.2f;
+    g_n = 0;
 
-    /* the console's panel across the top */
-    add(&n, OSI_CTL_RESET, "RESET", NULL, -1, OSI_TARGET_SWITCH(OSI_SW_RESET), 0,
-        xp, PANEL_Y, BTN, BTN);
-    for (int k = 0; k < OSI_KEY_COUNT; k++)
-        add(&n, OSI_CTL_BUTTON, k_key_labels[k], k_key_legends[k], -1,
-            OSI_TARGET_KEY(k), 0, xp + 2.0f + (float)k * 1.6f, PANEL_Y, BTN, BTN);
+    add(OSI_CTL_DECK, "", NULL, -1, -1, 0, 0.0f, 0.0f, 16.2f, 7.9f);
+    add(OSI_CTL_PLATE, "CHALLENGER   1P", NULL, -1, -1, 0, 1.0f, 0.4f, 9.6f, 1.1f);
 
-    /* the left controller (Player 2, CPU port 4), then the right one (Player
-     * 1, CPU port 1) */
-    controller(&n, 1, 0.0f, BLOCK_Y, "Left controller - Player 2", side);
-    controller(&n, 0, BLOCK_W + BLOCK_GAP, BLOCK_Y, "Right controller - Player 1", side);
+    /* row 1: the digits, : - and RUB OUT */
+    {
+        static const int8_t r1[13][2] = {{7, 7}, {7, 6}, {7, 5}, {7, 4}, {7, 3}, {7, 2}, {7, 1},
+                                         {6, 7}, {6, 6}, {6, 5}, {6, 4}, {6, 3}, {6, 2}};
+        for (int i = 0; i < 13; i++)
+            key(r1[i][0], r1[i][1], left + 1.25f + (float)i, top, 1.0f);
+    }
+    /* row 2: ESC, Q-P, LINE FEED, RETURN */
+    {
+        static const int8_t r2[12][2] = {{0, 5}, {1, 7}, {4, 7}, {4, 6}, {4, 5}, {4, 4},
+                                         {4, 3}, {4, 2}, {4, 1}, {5, 5}, {1, 1}, {5, 4}};
+        for (int i = 0; i < 12; i++)
+            key(r2[i][0], r2[i][1], left + 0.5f + (float)i, top + 1.0f, 1.0f);
+        key(5, 3, left + 12.5f, top + 1.0f, 1.5f);
+    }
+    /* row 3: CTRL, A-L, ;, SHIFT LOCK, REPEAT, and BREAK set apart */
+    {
+        static const int8_t r3[13][2] = {{0, 6}, {1, 6}, {3, 7}, {3, 6}, {3, 5}, {3, 4}, {3, 3},
+                                         {3, 2}, {3, 1}, {5, 6}, {1, 2}, {0, 0}, {0, 7}};
+        for (int i = 0; i < 13; i++)
+            key(r3[i][0], r3[i][1], left + 0.25f + (float)i, top + 2.0f, 1.0f);
+        add(OSI_CTL_BREAK, "BREAK", NULL, -1, OSI_TARGET_BREAK, 0, left + 13.75f, top + 2.0f,
+            KEY, KEY);
+    }
+    /* row 4: SHIFT, Z-M, , . /, SHIFT */
+    {
+        static const int8_t r4[10][2] = {{1, 5}, {2, 7}, {2, 6}, {2, 5}, {2, 4},
+                                         {2, 3}, {2, 2}, {2, 1}, {5, 7}, {1, 3}};
+        key(0, 2, left, top + 3.0f, 1.5f);
+        for (int i = 0; i < 10; i++)
+            key(r4[i][0], r4[i][1], left + 1.5f + (float)i, top + 3.0f, 1.0f);
+        key(0, 1, left + 11.5f, top + 3.0f, 1.5f);
+    }
+    /* the space bar */
+    key(1, 4, left + 2.5f, top + 4.0f, 8.5f);
 
-    g_w = total_w;
-    g_h = BLOCK_Y + VIEW_Y + VIEW_H;
+    joystick(0, 0.6f, 8.4f);
+    joystick(1, 8.8f, 8.4f);
+
+    g_w = 16.2f;
+    g_h = 12.4f;
+    g_built = 1;
 }
 
 static void ensure_built(void)
 {
-    pthread_once(&g_once, build);
+    if (!g_built)
+        build();
 }
 
 const osi_control *osisession_controls_layout(int machine, int *n, float *width, float *height)
 {
-    (void)machine;                       /* every machine prints the same panel */
+    (void)machine;
     ensure_built();
-    if (n) *n = N_TOTAL;
-    if (width) *width = g_w;
-    if (height) *height = g_h;
+    if (n)
+        *n = g_n;
+    if (width)
+        *width = g_w;
+    if (height)
+        *height = g_h;
     return g_layout;
-}
-
-/* The sector (0 = RIGHT, counter-clockwise on screen) a vector lies in. */
-static int sector_of(float dx, float dy)
-{
-    float deg = atan2f(-dy, dx) * 180.0f / PI_F;      /* +y is toward the player */
-    int k;
-
-    if (deg < 0) deg += 360.0f;
-    k = (int)floorf((deg + 22.5f) / 45.0f);
-    return k & 7;
 }
 
 int osisession_controls_hit(int machine, float x, float y)
 {
     (void)machine;
     ensure_built();
-    for (int i = N_TOTAL - 1; i >= 0; i--) {
+    /* topmost first: the arrows sit on their stick, the keys on the deck */
+    for (int i = g_n - 1; i >= 0; i--)
+    {
         const osi_control *c = &g_layout[i];
-        const shape *sh = &g_shape[i];
-
-        if (c->kind == OSI_CTL_STICK || c->kind == OSI_CTL_DIRECTION) {
-            const float dx = x - sh->cx, dy = y - sh->cy;
-            const float d = sqrtf(dx * dx + dy * dy);
-
-            if (d > sh->r1 || d < sh->r0)
-                continue;
-            if (c->kind == OSI_CTL_DIRECTION && sector_of(dx, dy) != sh->sector)
-                continue;
-            return i;
+        if (c->kind == OSI_CTL_DECK || c->kind == OSI_CTL_PLATE || c->kind == OSI_CTL_CAPTION)
+            continue;
+        if (c->kind == OSI_CTL_STICK)
+        {
+            const float r = c->w / 2, dx = x - (c->x + r), dy = y - (c->y + r);
+            if (dx * dx + dy * dy <= r * r)
+                return i;
+            continue;
         }
         if (x >= c->x && x < c->x + c->w && y >= c->y && y < c->y + c->h)
             return i;
@@ -246,21 +178,20 @@ int osisession_controls_hit(int machine, float x, float y)
 
 unsigned osisession_stick_from_vector(float dx, float dy, float radius)
 {
-    if (radius <= 0.0f)
+    static const unsigned sector[8] = {
+        1u << OSI_JOY_RIGHT,
+        (1u << OSI_JOY_RIGHT) | (1u << OSI_JOY_UP),
+        1u << OSI_JOY_UP,
+        (1u << OSI_JOY_LEFT) | (1u << OSI_JOY_UP),
+        1u << OSI_JOY_LEFT,
+        (1u << OSI_JOY_LEFT) | (1u << OSI_JOY_DOWN),
+        1u << OSI_JOY_DOWN,
+        (1u << OSI_JOY_RIGHT) | (1u << OSI_JOY_DOWN),
+    };
+    if (radius <= 0.0f || sqrtf(dx * dx + dy * dy) < radius * 0.25f)
         return 0;
-    if (sqrtf(dx * dx + dy * dy) < radius * 0.25f)
-        return 0;
-    return k_sector_acts[sector_of(dx, dy)];
-}
-
-const char *osisession_key_label(int machine, int key)
-{
-    (void)machine;
-    return key >= 0 && key < OSI_KEY_COUNT ? k_key_labels[key] : NULL;
-}
-
-const char *osisession_key_legend(int machine, int key)
-{
-    (void)machine;
-    return key >= 0 && key < OSI_KEY_COUNT ? k_key_legends[key] : NULL;
+    float deg = atan2f(-dy, dx) * 180.0f / PI_F;
+    if (deg < 0)
+        deg += 360.0f;
+    return sector[(int)floorf((deg + 22.5f) / 45.0f) & 7];
 }

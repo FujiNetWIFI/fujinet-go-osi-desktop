@@ -1,6 +1,6 @@
 /*
- * gamepad_sdl -- SDL3 gamepads (and unmapped joysticks) as Channel F hand
- * controllers, on their own polling thread.
+ * gamepad_sdl -- SDL3 gamepads (and unmapped joysticks) as the C1P's two
+ * joysticks, on their own polling thread.
  *
  * A polling thread rather than SDL's event queue on the UI thread: this
  * app's video belongs to GTK/Qt/AppKit/Win32, not SDL, and only the gamepad
@@ -11,18 +11,15 @@
  * mapping for (a plain HID adapter) is opened as a raw joystick instead:
  * its buttons and hats are bindable in the raw bands, just unnamed.
  *
- * What a pad drives is one hand controller (the first pad is player 1, the
- * right controller; the second is player 2, the left). Every button goes
- * through the bindings table: by default the D-pad tilts the stick, LB/RB
- * twist the knob, East pulls it and South pushes it, and a button may be
- * bound to a console button, RESET, or a keyboard key instead. The left
- * analog stick is always the controller's stick: an eight-way switch with
- * hysteresis (in at half deflection, out at 0.35). With "right_stick" on the
- * right analog stick is the knob's other axes: x twists, y pulls (up) and
- * pushes (down), with the same thresholds. Hat 0 of a raw joystick is the
- * stick too. The ways of holding an input -- a pad button, the analog sticks,
- * the keyboard -- are separate sources in the session, so letting go of one
- * never releases another. Ported from the O2 sibling's gamepad_sdl.c.
+ * What a pad drives is one joystick (the first pad is joystick 1, the second
+ * joystick 2). Every button goes through the bindings table: by default the
+ * D-pad is the stick and South fires, and a button may be bound to a C1P key
+ * or BREAK instead. The left analog stick is always the stick too: an
+ * eight-way switch with hysteresis (in at half deflection, out at 0.35). Hat 0
+ * of a raw joystick is the stick as well. The ways of holding an input -- a
+ * pad button, the analog stick, the keyboard -- are separate sources in the
+ * session, so letting go of one never releases another. Ported from the
+ * Channel F sibling's gamepad_sdl.c.
  *
  * Pads are assigned to ports in connection order unless assigned explicitly.
  * An explicit assignment is remembered (settings key "pad_assign", see
@@ -65,7 +62,7 @@ typedef struct {
     int port;                 /* the port it drove on the last poll, or -1 */
     int stick_dir;            /* left stick's four-way state (hysteresis) */
     int knob_dir;             /* right stick's */
-    uint8_t sent[OSI_ACT_PER_PORT]; /* contacts the analog sticks / hat hold */
+    uint8_t sent[OSI_JOY_PER_PORT]; /* contacts the analog sticks / hat hold */
     /* What each button's press asserted (target + 1, 0 = nothing), so its
      * release lets go of exactly that even if the binding changed meanwhile,
      * and a pad that goes away drops what it held. */
@@ -101,21 +98,10 @@ unsigned osi_acts_from_dir(int dir)
 {
     unsigned acts = 0;
 
-    if ((dir & OSI_DIR_UP) && !(dir & OSI_DIR_DOWN)) acts |= 1u << OSI_ACT_FORWARD;
-    if ((dir & OSI_DIR_DOWN) && !(dir & OSI_DIR_UP)) acts |= 1u << OSI_ACT_BACK;
-    if ((dir & OSI_DIR_LEFT) && !(dir & OSI_DIR_RIGHT)) acts |= 1u << OSI_ACT_LEFT;
-    if ((dir & OSI_DIR_RIGHT) && !(dir & OSI_DIR_LEFT)) acts |= 1u << OSI_ACT_RIGHT;
-    return acts;
-}
-
-unsigned osi_knob_acts_from_dir(int dir)
-{
-    unsigned acts = 0;
-
-    if ((dir & OSI_DIR_UP) && !(dir & OSI_DIR_DOWN)) acts |= 1u << OSI_ACT_PULL;
-    if ((dir & OSI_DIR_DOWN) && !(dir & OSI_DIR_UP)) acts |= 1u << OSI_ACT_PUSH;
-    if ((dir & OSI_DIR_LEFT) && !(dir & OSI_DIR_RIGHT)) acts |= 1u << OSI_ACT_TWIST_CCW;
-    if ((dir & OSI_DIR_RIGHT) && !(dir & OSI_DIR_LEFT)) acts |= 1u << OSI_ACT_TWIST_CW;
+    if ((dir & OSI_DIR_UP) && !(dir & OSI_DIR_DOWN)) acts |= 1u << OSI_JOY_UP;
+    if ((dir & OSI_DIR_DOWN) && !(dir & OSI_DIR_UP)) acts |= 1u << OSI_JOY_DOWN;
+    if ((dir & OSI_DIR_LEFT) && !(dir & OSI_DIR_RIGHT)) acts |= 1u << OSI_JOY_LEFT;
+    if ((dir & OSI_DIR_RIGHT) && !(dir & OSI_DIR_LEFT)) acts |= 1u << OSI_JOY_RIGHT;
     return acts;
 }
 
@@ -209,7 +195,7 @@ static void slot_release_all(gamepad_state *g, pad_slot *slot)
 {
     int a, b;
     if (slot->port >= 0)
-        for (a = 0; a < OSI_ACT_PER_PORT; a++)
+        for (a = 0; a < OSI_JOY_PER_PORT; a++)
             if (slot->sent[a]) {
                 slot->sent[a] = 0;
                 session_gamepad_stick(g->session, slot->owner, slot->port, a, 0);
@@ -459,8 +445,7 @@ typedef struct {
 static void poll_one(gamepad_state *g, pad_slot *slot, int port,
                      trigger_edge *edges, int *nedges)
 {
-    const struct osisession *s = g->session;
-    uint8_t want[OSI_ACT_PER_PORT];
+    uint8_t want[OSI_JOY_PER_PORT];
     unsigned acts;
     int dir, a;
     float lx, ly;
@@ -474,7 +459,7 @@ static void poll_one(gamepad_state *g, pad_slot *slot, int port,
         if (port < 0) return;
     }
 
-    /* the left stick (and a raw joystick's hat 0) is the controller's stick */
+    /* the left stick (and a raw joystick's hat 0) is the joystick's stick */
     dir = slot_hat_dir(slot);
     if (slot->handle || slot->joy) {
         slot_stick(slot, 0, &lx, &ly);
@@ -483,19 +468,9 @@ static void poll_one(gamepad_state *g, pad_slot *slot, int port,
     }
     acts = osi_acts_from_dir(dir);
 
-    /* the right stick of a mapped gamepad is the knob's other two axes */
-    if (s->opts.right_stick && slot->handle) {
-        float rx, ry;
-        slot_stick(slot, 1, &rx, &ry);
-        slot->knob_dir = osi_dir_from_stick(rx, ry, slot->knob_dir, OSI_STICK_ENTER, OSI_STICK_EXIT);
-        acts |= osi_knob_acts_from_dir(slot->knob_dir);
-    } else {
-        slot->knob_dir = 0;
-    }
-
-    for (a = 0; a < OSI_ACT_PER_PORT; a++)
+    for (a = 0; a < OSI_JOY_PER_PORT; a++)
         want[a] = (uint8_t)((acts >> a) & 1u);
-    for (a = 0; a < OSI_ACT_PER_PORT; a++) {
+    for (a = 0; a < OSI_JOY_PER_PORT; a++) {
         if (want[a] != slot->sent[a]) {
             slot->sent[a] = want[a];
             session_gamepad_stick(g->session, slot->owner, port, a, want[a]);

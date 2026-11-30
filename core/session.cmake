@@ -15,42 +15,9 @@ set(OSI_SESSION_SOURCES
   src/bindings.c
   src/hid_keys.c
   src/gamepad_sdl.c
-  src/debug.c
   src/help.c)
 
-# The BIOS is copyrighted firmware and is never shipped. Declared here so a
-# build that includes only core/ sees it too (the top level may declare it
-# first: option() keeps the first value).
-#   OFF (default) -- the shipping configuration: nothing embedded, the machine
-#                    boots CONFIG and the FujiNet apps on its own stand-in, and
-#                    core/tests/no_embedded_roms.py checks that claim against
-#                    the shipped binaries.
-#   ON            -- embed whatever recognised BIOS ROMs a developer put in
-#                    tools/roms/local/ so a development build has them from
-#                    the first start. NOT for redistribution.
-# See COMPLIANCE.md.
-option(WITH_OSI_ROMS "Embed the Channel F BIOS found in tools/roms/local (see COMPLIANCE.md)" OFF)
-
-# The embedded ROM table: empty unless WITH_OSI_ROMS.
-set(OSI_ROMS_C "${CMAKE_CURRENT_BINARY_DIR}/roms_embedded.c")
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
-if(WITH_OSI_ROMS)
-  file(GLOB OSI_ROM_INPUTS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/tools/roms/local/*")
-  add_custom_command(
-    OUTPUT "${OSI_ROMS_C}"
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/roms/embed-roms.py"
-            "${OSI_ROMS_C}" "${CMAKE_SOURCE_DIR}/tools/roms/local"
-    DEPENDS "${CMAKE_SOURCE_DIR}/tools/roms/embed-roms.py" ${OSI_ROM_INPUTS}
-    COMMENT "Embedding the BIOS ROMs in tools/roms/local (WITH_OSI_ROMS=ON: NOT redistributable)"
-    VERBATIM)
-else()
-  add_custom_command(
-    OUTPUT "${OSI_ROMS_C}"
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/roms/embed-roms.py"
-            --none "${OSI_ROMS_C}"
-    DEPENDS "${CMAKE_SOURCE_DIR}/tools/roms/embed-roms.py"
-    VERBATIM)
-endif()
 
 # The Help, embedded: data/help/help.md as topics of styled spans
 # (core/include/osihelp.h), which every frontend lays out with its own
@@ -66,7 +33,12 @@ add_custom_command(
   COMMENT "Help"
   VERBATIM)
 
-add_library(osi_session STATIC ${OSI_SESSION_SOURCES} "${OSI_ROMS_C}" "${OSI_HELP_C}")
+# the session's side of the debugger engine; the shim provides its own
+if(OSI_DEBUGGER_SOURCES)
+  list(APPEND OSI_SESSION_SOURCES src/debug.c)
+endif()
+
+add_library(osi_session STATIC ${OSI_SESSION_SOURCES} "${OSI_HELP_C}")
 set_target_properties(osi_session PROPERTIES
   C_STANDARD 11
   POSITION_INDEPENDENT_CODE ON)

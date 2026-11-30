@@ -26,15 +26,10 @@ extern "C" {
 #define OSI_STICK_ENTER 0.5f
 #define OSI_STICK_EXIT  0.35f
 
-/* The left stick's (or the D-pad's) direction bits as the controller's stick
- * contacts, a mask over osi_action: UP is FORWARD, DOWN is BACK. Opposite
- * directions cancel, so a stick pushed both ways holds neither. Pure. */
+/* The left stick's (or the D-pad's) direction bits as the joystick's
+ * contacts, a mask over osi_joy. Opposite directions cancel, so a stick
+ * pushed both ways holds neither. Pure. */
 unsigned osi_acts_from_dir(int dir);
-
-/* The right stick's direction bits as the knob's other two axes: LEFT and
- * RIGHT twist it (counter-clockwise, clockwise), UP pulls and DOWN pushes.
- * Opposites cancel. Pure. */
-unsigned osi_knob_acts_from_dir(int dir);
 
 /* An analog stick as an eight-way switch with hysteresis: an axis engages
  * past `enter` and releases below `exit` (both 0..1 of full deflection),
