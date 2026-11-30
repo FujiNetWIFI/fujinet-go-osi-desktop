@@ -45,13 +45,29 @@
     <name>FujiNet</name>
   </developer>
   <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The FujiNet CONFIG client on the Challenger 1P, in 48 by 12 with the 630's colours</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-osi-desktop/v0.1.0/data/screenshots/kde/1_running_config.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The debugger's Video tab: the screen memory, and what wrote each cell</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-osi-desktop/v0.1.0/data/screenshots/kde/2_debugger.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The Controllers window: the C1P's keyboard and both joysticks</caption>
+      <image>https://raw.githubusercontent.com/FujiNetWIFI/fujinet-go-osi-desktop/v0.1.0/data/screenshots/kde/3_controllers.png</image>
+    </screenshot>
+  </screenshots>
   <releases>
     <!-- The CURRENT release templates its version from @PROJECT_VERSION@, so
          it cannot disagree with the tree; past releases are literal. The
          release job checks that this first entry is still a template. -->
     <release version="@PROJECT_VERSION@" date="2026-11-30">
       <description>
-        <p>First release: the Ohio Scientific Challenger 1P with a FujiNet card.</p>
+        <p>
+          First release: an Ohio Scientific Challenger 1P with the FujiNet card, an in-process FujiNet, the Controllers window, gamepads, a native debugger with a Video tab and a FujiNet tab, and built-in Help.
+        </p>
       </description>
     </release>
   </releases>
