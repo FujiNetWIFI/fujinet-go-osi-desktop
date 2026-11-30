@@ -564,8 +564,12 @@ static GtkWidget *table_view(GtkTextView **out, gboolean wrap)
     gtk_text_view_set_cursor_visible(tv, FALSE);
     gtk_text_view_set_monospace(tv, TRUE);
     gtk_text_view_set_wrap_mode(tv, wrap ? GTK_WRAP_WORD_CHAR : GTK_WRAP_NONE);
-    gtk_text_buffer_create_tag(gtk_text_view_get_buffer(tv), "changed", "background",
-                               "#F2C300", "foreground", ACCENT_TEXT, "weight", 700, NULL);
+    {
+        char bg[8];
+        g_snprintf(bg, sizeof bg, "#%06X", OSISESSION_ACCENT_RGB);
+        gtk_text_buffer_create_tag(gtk_text_view_get_buffer(tv), "changed", "background",
+                                   bg, "foreground", ACCENT_TEXT, "weight", 700, NULL);
+    }
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(tv));
     *out = tv;
     return scroll;

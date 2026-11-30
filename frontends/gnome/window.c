@@ -57,7 +57,7 @@ void osi_window_toast(OsiWindow *self, const char *text)
 static GtkCssProvider *s_accent_css;
 
 /* The accent moved toward white by t, for text on a dark theme: the
- * C1P putty is too dim to read as a thin line there. */
+ * aluminium is too dim to read as a thin line there. */
 static guint32 tint(guint32 rgb, double t)
 {
     guint32 out = 0;
@@ -72,8 +72,8 @@ static guint32 tint(guint32 rgb, double t)
 static void load_accent_css(gboolean dark)
 {
     char buf[1024];
-    /* Dark text sits on the yellow everywhere; as a text colour it is
-     * only readable lightened on a dark theme, and the darker bronze
+    /* Dark text sits on the accent everywhere; as a text colour it is
+     * only readable lightened on a dark theme, and the darker variant
      * stands in on a light one. */
     g_snprintf(buf, sizeof buf,
         ".osi-accent { background: #%06x; color: #1e1e1e; }\n"

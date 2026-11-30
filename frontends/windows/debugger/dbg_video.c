@@ -17,14 +17,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "osisession.h"
 #include "osividtab.h"
 
 #define PAGE_CLASS L"FujiNetGoOsiVideoPage"
 #define PIC_CLASS L"FujiNetGoOsiVideoPic"
 #define COL_CLASS L"FujiNetGoOsiVideoColours"
 
-#define ACCENT RGB(0xCD, 0xC5, 0xBA)      /* the C1P putty (OSISESSION_ACCENT_RGB) */
-#define ACCENT_INK RGB(0x14, 0x14, 0x14)  /* the dark ink: text on the yellow, outlines */
+#define ACCENT RGB((OSISESSION_ACCENT_RGB >> 16) & 255, (OSISESSION_ACCENT_RGB >> 8) & 255, OSISESSION_ACCENT_RGB & 255)
+#define ACCENT_INK RGB(0x14, 0x14, 0x14)  /* the dark ink: text on the accent, outlines */
 #define MAX_OVERLAYS 16
 #define PAL_COLS 4          /* swatches a row */
 #define PAL_ROWS 4          /* rows: the 630's 16 cell colours */

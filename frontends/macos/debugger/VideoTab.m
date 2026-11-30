@@ -38,10 +38,10 @@ static NSColor *colorFromRGB(uint32_t rgb)
                                alpha:1.0];
 }
 
-/* The ink on the accent fill: the putty is light, so the text on it is dark. */
+/* The ink on the accent fill: near-black, as on every frontend. */
 static NSColor *accentInk(void)
 {
-    return colorFromRGB(OSISESSION_ACCENT_DARK_RGB);
+    return colorFromRGB(0x141414);
 }
 
 static NSFont *monoFont11(void)

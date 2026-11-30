@@ -22,7 +22,7 @@ void fujinet_log_show(QWidget *parent, osisession *session);
  * new tab, and both providers refuse OAuth from an embedded web view. */
 void fujinet_config_show(QWidget *parent, osisession *session);
 
-/* The accent colour: the C1P case's putty. It carries DARK text (a held
+/* The accent colour: the C1P nameplate's aluminium. It carries DARK text (a held
  * key, the debugger's current line, the Map target). */
 QColor osiAccentColor();
 /* Its darker variant: outlines and text in the accent on the light themes. */
@@ -30,8 +30,8 @@ QColor osiAccentDarkColor();
 /* The text on the accent. */
 QColor osiAccentInk();
 /* The accent for TEXT (and text-like marks: the status dot, a breakpoint
- * dot): the putty on a dark theme, the darker variant on a light one, where
- * the putty is too pale to read as a mark. */
+ * dot): the accent on a dark theme, the darker variant on a light one, where
+ * the accent is too pale to read as a mark. */
 QColor osiAccentTextColor(const QWidget *w);
 /* A style sheet that fills a button (or a label) in the accent with dark
  * text. */

@@ -38,7 +38,7 @@
  * prefixes), OSI_HISTORY=1 and OSI_POPOUT=<tab>. The Video tab reads
  * OSI_DEBUGGER_VIDEO_*.
  *
- * Highlights: the PC's line is the putty accent with dark ink on it, an
+ * Highlights: the PC's line is the accent with dark ink on it, an
  * enabled breakpoint's marker a red dot and a disabled one's a grey ring,
  * labels and comments grey; the Run button is the accent while stopped.
  *
@@ -105,13 +105,10 @@
 
 static OsiDebuggerWindow *g_debugger;
 
-/* The ink on the accent fill: the putty is light, so the text on it is dark. */
+/* The ink on the accent fill: near-black, as on every frontend. */
 static NSColor *accentInk(void)
 {
-    return [NSColor colorWithSRGBRed:((OSISESSION_ACCENT_DARK_RGB >> 16) & 0xff) / 255.0
-                               green:((OSISESSION_ACCENT_DARK_RGB >> 8) & 0xff) / 255.0
-                                blue:(OSISESSION_ACCENT_DARK_RGB & 0xff) / 255.0
-                               alpha:1.0];
+    return [NSColor colorWithSRGBRed:0x14 / 255.0 green:0x14 / 255.0 blue:0x14 / 255.0 alpha:1.0];
 }
 
 /* Toggled-on look for a push button: accent bezel and a dark title. Off

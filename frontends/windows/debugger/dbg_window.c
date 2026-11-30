@@ -78,7 +78,7 @@
 #include "resource.h"
 #include "../help/help_window.h"
 
-/* The C1P putty (OSISESSION_ACCENT_RGB) is pale: dark ink on tan fills, the dark accent for outlines. */
+/* The accent (OSISESSION_ACCENT_RGB): dark ink on its fills, the dark accent for outlines. */
 #define OSI_ACCENT_COLORREF RGB((OSISESSION_ACCENT_RGB >> 16) & 255, (OSISESSION_ACCENT_RGB >> 8) & 255, OSISESSION_ACCENT_RGB & 255)
 #define OSI_ACCENT_TEXT RGB(0x14, 0x14, 0x14)
 #define OSI_ACCENT_DARK_COLORREF RGB((OSISESSION_ACCENT_DARK_RGB >> 16) & 255, (OSISESSION_ACCENT_DARK_RGB >> 8) & 255, OSISESSION_ACCENT_DARK_RGB & 255)

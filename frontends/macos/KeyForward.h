@@ -30,10 +30,10 @@ unsigned OsiModsFromFlags(NSEventModifierFlags flags);
  * function keys, Return/Tab/Escape/Delete, which the keysym carries). */
 uint32_t OsiUnicodeFromEvent(NSEvent *event);
 
-/* This app's accent colour (OSISESSION_ACCENT_RGB): the C1P's putty
- * (#CDC5BA). For fills and highlights; dark text sits on it. */
+/* This app's accent colour (OSISESSION_ACCENT_RGB): the C1P nameplate's
+ * aluminium (#75859E). For fills and highlights; dark text sits on it. */
 NSColor *OsiAccentColor(void);
 
-/* The accent for TEXT and thin strokes: on a light appearance the putty is
- * OSISESSION_ACCENT_DARK_RGB (#6B6355) instead. */
+/* The accent for TEXT and thin strokes: on a light appearance it is
+ * OSISESSION_ACCENT_DARK_RGB (#4C5767) instead. */
 NSColor *OsiAccentTextColor(void);

@@ -56,8 +56,9 @@ const uint8_t kProg[] = { 0xA9, 0x10, 0x8D, 0x00, 0x04, 0x20, 0x20, 0x03, 0xEE, 
 const uint8_t kSub[] = { 0xE8, 0x60 };
 const int kStart = 0x0300, kSta = 0x0302, kCall = 0x0305, kAfter = 0x0308, kSubAt = 0x0320, kCounter = 0x0400;
 
-/* The accent: the case's putty. */
-const QColor kAccent(0xCD, 0xC5, 0xBA);
+/* The accent (OSISESSION_ACCENT_RGB). */
+const QColor kAccent((OSISESSION_ACCENT_RGB >> 16) & 0xff, (OSISESSION_ACCENT_RGB >> 8) & 0xff,
+                     OSISESSION_ACCENT_RGB & 0xff);
 
 void put(osidebug *d, uint32_t addr, uint8_t value)
 {

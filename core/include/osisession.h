@@ -53,10 +53,12 @@ extern "C" {
 
 /* The accent colour every frontend uses for its highlights (the Map target,
  * held keys, the debugger's current line, the FujiNet status dot): the
- * putty of the C1P's case (#CDC5BA). Dark text sits on it; on light themes a
- * frontend that draws text in the accent uses the darker variant. */
-#define OSISESSION_ACCENT_RGB      0xCDC5BA
-#define OSISESSION_ACCENT_DARK_RGB 0x6B6355
+ * aluminium of the C1P's nameplate and the icon's disc (#75859E), which shows
+ * against both the putty deck and the black keys. Dark text sits on it; on
+ * light themes a frontend that draws text in the accent uses the darker
+ * variant. */
+#define OSISESSION_ACCENT_RGB      0x75859E
+#define OSISESSION_ACCENT_DARK_RGB 0x4C5767
 
 /* ---- the machines (setting "machine") ----
  * Both are the Model 600 board in the C1P's case, 0.98304 MHz (or the common

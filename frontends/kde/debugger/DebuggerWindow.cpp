@@ -143,8 +143,8 @@ const int kBpTypeCount = (int)(sizeof kBpTypes / sizeof kBpTypes[0]);
 
 const QString kGray = QStringLiteral("color: gray;");
 
-/* The PC's line and a marked memory row: the case's putty. It is pale, so
- * every fill of it carries dark ink. */
+/* The PC's line and a marked memory row: the accent (the nameplate's
+ * aluminium). Every fill of it carries dark ink. */
 QColor accentColor()
 {
     return osiAccentColor();

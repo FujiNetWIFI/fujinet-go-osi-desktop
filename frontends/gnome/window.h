@@ -45,9 +45,9 @@ void osi_window_release_keys(OsiWindow *self);
 /* The Help context the main window shows now: "main", or "prefs/<page>" in Preferences. */
 const char *osi_window_help_context(OsiWindow *self);
 
-/* The accent colour (OSISESSION_ACCENT_RGB, the C1P's putty) as CSS
+/* The accent colour (OSISESSION_ACCENT_RGB, the C1P's aluminium) as CSS
  * classes every window can use: ".osi-accent" paints a widget's background in
  * it (with dark text), ".osi-accent-text" its label (a tint of it on a dark
- * theme, the darker bronze on a light one), and ".osi-pill" makes a label a
+ * theme, the darker variant on a light one), and ".osi-pill" makes a label a
  * small rounded indicator. Installed once by the main window. */
 void osi_install_accent_css(void);

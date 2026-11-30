@@ -50,7 +50,7 @@ void dbg_pill(GtkWidget *w, gboolean on);
 void dbg_set_rgb(cairo_t *cr, guint32 rgb, double alpha);
 /* The theme's text colour, for lines and labels drawn by hand. */
 void dbg_set_fg(cairo_t *cr, GtkWidget *w, double alpha);
-/* The accent as a line colour: lightened on a dark theme, the darker bronze
+/* The accent as a line colour: lightened on a dark theme, the darker variant
  * on a light one. */
 guint32 dbg_accent_line_rgb(void);
 /* Text at (x, y) in the widget's font, or monospace at `px` pixels (mono);

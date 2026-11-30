@@ -478,7 +478,7 @@ void dbg_set_fg(cairo_t *cr, GtkWidget *w, double alpha)
 
 guint32 dbg_accent_line_rgb(void)
 {
-    /* the yellow is a line colour on a dark theme; the bronze is on a light one */
+    /* the accent is a line colour on a dark theme; the darker variant on a light one */
     return adw_style_manager_get_dark(adw_style_manager_get_default())
         ? OSISESSION_ACCENT_RGB : OSISESSION_ACCENT_DARK_RGB;
 }
@@ -2477,8 +2477,12 @@ static GtkWidget *build_memory(DbgWin *w)
     gtk_box_append(GTK_BOX(box), build_search_bar(w));
     gtk_box_append(GTK_BOX(box), mem);
     /* the highlight covers a few bytes, not a paragraph */
-    gtk_text_buffer_create_tag(gtk_text_view_get_buffer(w->mem_view), "mark",
-                               "background", "#F2C300", "foreground", "#1e1a14", NULL);
+    {
+        char bg[8];
+        g_snprintf(bg, sizeof bg, "#%06X", OSISESSION_ACCENT_RGB);
+        gtk_text_buffer_create_tag(gtk_text_view_get_buffer(w->mem_view), "mark",
+                                   "background", bg, "foreground", "#1e1a14", NULL);
+    }
     w->mem_hl = FALSE;
     {
         GtkWidget *scroll = gtk_scrolled_window_new();
