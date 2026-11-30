@@ -6,14 +6,14 @@
 # anything this file does not declare is simply absent, which makes it the
 # strictest test of the clone-and-build promise in the whole project.
 #
-# ONE dependency: fujinet-firmware (the cartridge firmware's sources, which the
-# core stages, and the RS232 PC target built as libfujinet) is provisioned from
-# the pinned commit below, exactly as cmake/Dependencies.cmake pins it, so a
-# flatpak build never depends on a working checkout's state. The emulator core
-# (MAME's Fairchild Channel F, Signetics 2650 and 2637 UVI, transposed to C) is in the tree.
+# ONE dependency: fujinet-firmware (the Challenger 1P card's firmware sources,
+# which the core stages, and the RS232 PC target built as libfujinet) is
+# provisioned from the pinned commit below, exactly as cmake/Dependencies.cmake
+# pins it, so a flatpak build never depends on a working checkout's state. The
+# emulator (the 6502, the C1P and the Model 630) is this repository's own C.
 #
-# Nothing copyrighted is embedded: the Channel F has no BIOS and games are
-# the user's own files (see COMPLIANCE.md).
+# The C1P's ROMs are compiled in from tools/roms at the maintainer's direction
+# (see COMPLIANCE.md).
 #
 # Build + install + run:
 #   flatpak-builder --user --install --force-clean build-flatpak \

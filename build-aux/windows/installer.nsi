@@ -10,9 +10,9 @@
 ; Built in the same MSYS2 job that builds the app (mingw-w64-*-nsis), from the
 ; staged folder that also becomes the portable zip -- so the two artifacts are
 ; the same bits, packaged twice. Ported from fujinet-go-astrocade-desktop's
-; own installer.nsi via the ColecoVision and NES siblings, renamed for the
-; Fairchild Channel F. Nothing copyrighted is in the staged folder: the
-; console has no BIOS and games are the user's own files (COMPLIANCE.md).
+; own installer.nsi via the ColecoVision, NES and Channel F siblings, renamed
+; for the Ohio Scientific Challenger 1P. The C1P's ROMs are inside the
+; executable at the maintainer's direction (COMPLIANCE.md).
 ;
 ; makensis -DVERSION=x.y.z -DSRCDIR=<staged folder> -DOUTFILE=<exe> installer.nsi
 
@@ -41,8 +41,8 @@ Unicode true
 !define PUBLISHER  "Thomas Cherryhomes"
 !define EXENAME    "fujinet-go-osi-windows.exe"
 !define HOMEPAGE   "https://fujinet.online/"
-!define REGAPP     "Software\FujiNetGoChannelF"
-!define REGUNINST  "Software\Microsoft\Windows\CurrentVersion\Uninstall\FujiNetGoChannelF"
+!define REGAPP     "Software\FujiNetGoOSI"
+!define REGUNINST  "Software\Microsoft\Windows\CurrentVersion\Uninstall\FujiNetGoOSI"
 
 Name "${APPNAME} ${VERSION}"
 OutFile "${OUTFILE}"

@@ -25,9 +25,9 @@ name: Release
 # downloaded build's About box can never disagree with the download it came
 # from. The check-version job below enforces that.
 #
-# Nothing copyrighted is embedded in any artifact (the BIOS is the user's own
-# import, WITH_OSI_ROMS stays OFF; games are the user's own files), and the
-# no_embedded_roms ctests run against each frontend binary (see COMPLIANCE.md).
+# The C1P's ROMs are compiled into every artifact at the maintainer's direction,
+# and the bios_embedded ctests check each frontend binary carries all seven (see
+# COMPLIANCE.md).
 
 on:
   push:
@@ -154,8 +154,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_PREFIX_PATH=/tmp/sdl3-install \
             -DCMAKE_INSTALL_PREFIX=/usr \
-            -DFRONTEND=${{ matrix.frontend }} \
-            -DWITH_OSI_ROMS=OFF
+            -DFRONTEND=${{ matrix.frontend }}
 
       - name: Build
         run: cmake --build build
@@ -298,8 +297,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$P/toolchain.cmake" \
             -DCMAKE_PREFIX_PATH="$P" \
-            -DCMAKE_CROSSCOMPILING_EMULATOR=wine \
-            -DWITH_OSI_ROMS=OFF
+            -DCMAKE_CROSSCOMPILING_EMULATOR=wine
 
       - name: Build
         run: cmake --build build
@@ -447,7 +445,7 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
 
       - name: Configure
-        run: cmake -B build -G Ninja -DWITH_OSI_ROMS=OFF
+        run: cmake -B build -G Ninja
 
       - name: Build
         run: cmake --build build

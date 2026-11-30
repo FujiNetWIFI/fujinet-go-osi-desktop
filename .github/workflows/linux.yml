@@ -2,13 +2,12 @@ name: Linux
 
 # Builds both frontends (GNOME + KDE) and runs the full test suite.
 #
-# Nothing copyrighted is embedded (the BIOS is the user's import; games are the
-# user's own files; see COMPLIANCE.md). The tests build the images they need
-# themselves, and the ones that need the BIOS or a commercial cartridge skip.
+# The C1P's ROMs are compiled in (COMPLIANCE.md). The tests that need a disk
+# image from outside the repository (OS-65D) skip.
 #
 # WITH_FUJINET=OFF here to keep the test job fast and self-contained: the
 # emulator, both frontends and every test build and run without the FujiNet
-# runtime (the cart just runs link-down). The full runtime build is exercised
+# runtime (the card just runs link-down). The full runtime build is exercised
 # by the Flatpak workflow, which has the complete GNOME/KDE SDK.
 
 on:
@@ -58,8 +57,7 @@ jobs:
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_PREFIX_PATH=/tmp/sdl3-install \
-            -DWITH_FUJINET=OFF \
-            -DWITH_OSI_ROMS=OFF
+            -DWITH_FUJINET=OFF
 
       - name: Build
         run: cmake --build build
