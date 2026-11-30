@@ -489,8 +489,9 @@ private:
                 drawFitted(p, QRectF(r.left() + 2, r.top() + r.height() * 0.38, r.width() - 4, r.height() * 0.58),
                            label, scaledFont(font(), 1.05, true));
             } else {
-                drawFitted(p, r.adjusted(2, 2, -2, -2), label,
-                           scaledFont(font(), label.contains(QLatin1Char('\n')) ? 0.62 : 0.8, true));
+                /* a lone character as big as a shifted key's own; words smaller */
+                const qreal scale = label.size() == 1 ? 1.05 : label.contains(QLatin1Char('\n')) ? 0.62 : 0.8;
+                drawFitted(p, r.adjusted(2, 2, -2, -2), label, scaledFont(font(), scale, true));
             }
         }
         if (c.kind == OSI_CTL_LATCH) {
