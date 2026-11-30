@@ -1,338 +1,385 @@
-/* osi_headless.c -- the machine with no host thread: boots it, runs N frames,
- * writes what it made. Side B of the MAME A/B runs (tools/ab/), and the way to
- * look at the core without a window. Built, not registered.
+/*
+ * osi_headless -- the whole app with no window: a session with the in-process
+ * FujiNet, driven by a script of steps like a user, reading the screen as text.
+ * The CONFIG and disk scenarios (core/tests/scenarios/*.steps) and the tests
+ * that boot CONFIG run through it.
  *
- *   osi_headless [-machine osi|channlf2|sabavdpl|sabavpl2]
- *               [-bios-dir DIR] [-bios sl31253|sl90025]
- *               [-cart F]      an app/CONFIG image on the FujiNet cartridge
- *               [-game F]      a game: its own Videocart, no FujiNet
- *               [-type std|maze|hangman|chess|multi_old|multi]  (with -game)
- *               [-boip HOST:PORT]  dial a FujiNet (default: none, link down)
- *               [-frames N] [-hash] [-ppm N FILE] [-raw FILE] [-vram FILE]
- *               [-iolog FILE] [-tick FILE] [-wav FILE] [-gain G]
- *               [-key FRAME:BIT:DOWN] [-ctl FRAME:PLAYER:MASK] [-reset FRAME:DOWN]
- *               [-softreset FRAME] [-async]
+ * usage: osi_headless [options] [--steps FILE]
+ *   --config DIR, --data DIR   the settings and data folders (default: fresh
+ *                              ones under $TMPDIR)
+ *   --fujinet-lib PATH         libfujinet ("" for none; default: the session's search,
+ *                              which finds the build tree's tools/fujinet/work/out)
+ *   --set KEY=VALUE            a setting before the start (repeatable)
+ *   --import FILE              Import Disk to SD before the start (repeatable)
+ *   --seconds N                with no steps: run N seconds, print the screen
  *
- * The BIOS is the real one from -bios-dir (or $OSI_BIOS_DIR: sl31253.rom,
- * sl90025.rom and sl31254.rom); without one the app's stand-in runs. -bios picks
- * the first half (default: the machine's own).
- *
- * -hash prints "frame fnv64" for every frame (the A/B compares these with a
- * MAME run's); -ppm writes frame N as a PPM; -raw writes every frame as
- * 204 x 232 32-bit little-endian ARGB, in order; -vram writes, per frame, the
- * 8192 VRAM bytes then the port 0/1/4/5 latches (4 bytes), the way
- * tools/ab/osi_frames.lua does; -iolog lists every port write with the CPU
- * clock it happened at ("W <cycle> <port> <data>", and "F <frame> <cycle>" per
- * frame); -tick lists the FujiNet cartridge's 60 Hz tick, "<frame> <tick at
- * the vertical blank's exact time> <tick the console reads at $FC0E/F now>"; -wav records the sound as mono
- * 16-bit at 48 kHz. With no -cart/-game
- * CONFIG, the baked image, boots; its link is down (nothing is dialled) unless
- * -boip is given. Events: -key = the console buttons (bit 0 TIME .. 3 START),
- * -ctl = a hand controller's contacts (player 0 = right/port 1, 1 = left/port
- * 4), at the start of that frame; -reset holds or releases the console's RESET
- * button there; -softreset resets the F8 at once (MAME's soft reset) after that
- * frame has run.
+ * Steps, one a line (';' starts a comment, as the firmware's MAME rig has them):
+ *   wait "TEXT" SECONDS    until the screen shows TEXT, else FAIL
+ *   must "TEXT"            the screen shows TEXT now, else FAIL
+ *   type TEXT              type it (\r is RETURN, \e ESC; paste pacing)
+ *   key NAME [SECONDS]     hold a C1P key ("SHIFT LOCK", "ESC", "RETURN", "P")
+ *   break                  press BREAK
+ *   sleep SECONDS
+ *   set KEY VALUE          change a setting (takes effect at the next restart)
+ *   restart                a power cycle
+ *   dump                   print the screen
+ *   shot FILE              the frame as a PPM
+ *   pass                   end, PASS
+ * Exit status: 0 PASS, 1 FAIL, 77 when FujiNet was wanted and is not built.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
-#include "osi_internal.h"
+#include "osisession.h"
 
-static uint8_t *slurp(const char *path, uint32_t *size)
+static osisession *s_sess;
+/* FujiNet's runtime takes the process's stdout for its console log, and makes
+ * its runtime root the working directory: the runner keeps a stream of its
+ * own, and reads its steps before the start. */
+static FILE *s_out;
+static char *s_steps_text;
+
+static void sleep_ms(int ms)
 {
-    FILE *f = fopen(path, "rb");
-    uint8_t *buf;
-    long n;
-
-    if (!f) {
-        fprintf(stderr, "osi_headless: cannot open %s\n", path);
-        exit(2);
-    }
-    fseek(f, 0, SEEK_END);
-    n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    buf = malloc((size_t)n ? (size_t)n : 1);
-    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
-        fprintf(stderr, "osi_headless: cannot read %s\n", path);
-        exit(2);
-    }
-    fclose(f);
-    *size = (uint32_t)n;
-    return buf;
+    struct timespec ts = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    nanosleep(&ts, NULL);
 }
 
-static uint64_t fnv64(const uint32_t *px, size_t n)
+static int screen_has(const char *text)
 {
-    uint64_t h = 14695981039346656037ull;
-    size_t i;
-
-    for (i = 0; i < n; i++) {
-        h ^= px[i] & 0xffffff;
-        h *= 1099511628211ull;
-    }
-    return h;
+    char buf[8192];
+    osisession_screen_text(s_sess, buf, sizeof buf);
+    return strstr(buf, text) != NULL;
 }
 
-static void write_ppm(const char *path, const uint32_t *px)
+static void dump(void)
 {
+    char buf[8192];
+    osisession_screen_text(s_sess, buf, sizeof buf);
+    fprintf(s_out, "---- screen (frame %llu) ----\n%s----\n",
+            (unsigned long long)osisession_frame_count(s_sess), buf);
+    fflush(s_out);
+}
+
+static int shot(const char *path)
+{
+    static uint32_t px[OSISESSION_FB_MAX_WIDTH * OSISESSION_FB_MAX_HEIGHT];
+    uint64_t serial = 0;
+    int w, h;
+    osisession_copy_frame(s_sess, px, &serial);
+    osisession_frame_size(s_sess, &w, &h);
     FILE *f = fopen(path, "wb");
-    int i;
-
     if (!f)
-        return;
-    fprintf(f, "P6\n%d %d\n255\n", OSI_FB_WIDTH, OSI_FB_HEIGHT);
-    for (i = 0; i < OSI_FB_WIDTH * OSI_FB_HEIGHT; i++) {
-        uint8_t rgb[3] = { (uint8_t)(px[i] >> 16), (uint8_t)(px[i] >> 8), (uint8_t)px[i] };
+        return -1;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int i = 0; i < w * h; i++)
+    {
+        unsigned char rgb[3] = {(unsigned char)(px[i] >> 16), (unsigned char)(px[i] >> 8),
+                                (unsigned char)px[i]};
         fwrite(rgb, 1, 3, f);
     }
     fclose(f);
+    return 0;
 }
 
-static FILE *s_iolog;
-
-static void log_access(osi_machine_t *m, void *user, int kind, uint16_t addr, uint8_t data)
+/* The quoted or bare argument after the command, with \r \n \e. */
+static void arg_text(const char *p, char *out, int outsz)
 {
-    (void)user;
-    if (kind == OSI_BUS_IOW)
-        fprintf(s_iolog, "W %llu %u %u\n", (unsigned long long)m->cpu.cycles, (unsigned)addr, (unsigned)data);
+    while (*p == ' ' || *p == '\t')
+        p++;
+    int quoted = *p == '"';
+    if (quoted)
+        p++;
+    int n = 0;
+    while (*p && n < outsz - 1)
+    {
+        if (quoted && *p == '"')
+            break;
+        if (!quoted && (*p == '\n' || *p == '\r'))
+            break;
+        if (*p == '\\' && p[1])
+        {
+            p++;
+            out[n++] = *p == 'r' ? '\r' : *p == 'n' ? '\n' : *p == 'e' ? 0x1B : *p;
+            p++;
+            continue;
+        }
+        out[n++] = *p++;
+    }
+    out[n] = '\0';
 }
 
-typedef struct { int frame, a, b; } ev_t;
-
-static int type_by_name(const char *n)
+static const char *after_text(const char *p)
 {
-    if (!strcmp(n, "std"))       return OSI_CART_STD;
-    if (!strcmp(n, "maze"))      return OSI_CART_MAZE;
-    if (!strcmp(n, "hangman"))   return OSI_CART_HANGMAN;
-    if (!strcmp(n, "chess"))     return OSI_CART_CHESS;
-    if (!strcmp(n, "multi_old")) return OSI_CART_MULTI_OLD;
-    if (!strcmp(n, "multi"))     return OSI_CART_MULTI;
-    fprintf(stderr, "osi_headless: unknown cart type %s\n", n);
-    exit(2);
+    while (*p == ' ' || *p == '\t')
+        p++;
+    if (*p == '"')
+    {
+        p++;
+        while (*p && *p != '"')
+            p++;
+        if (*p)
+            p++;
+    }
+    else
+        while (*p && *p != ' ' && *p != '\t')
+            p++;
+    return p;
+}
+
+static int key_target(const char *name)
+{
+    for (int r = 0; r < OSI_KEY_ROWS; r++)
+        for (int c = 0; c < OSI_KEY_COLS; c++)
+        {
+            const char *k = osi_key_name(r, c);
+            if (k && !strcmp(k, name))
+                return OSI_TARGET_KEY(r, c);
+        }
+    if (!strcmp(name, "SHIFT"))
+        return OSI_TARGET_LSHIFT;
+    return -1;
+}
+
+static int run_steps(void)
+{
+    char line[512];
+    int lineno = 0;
+    const char *cursor = s_steps_text;
+    while (cursor && *cursor)
+    {
+        const char *nl = strchr(cursor, '\n');
+        size_t len = nl ? (size_t)(nl - cursor) : strlen(cursor);
+        if (len >= sizeof line)
+            len = sizeof line - 1;
+        memcpy(line, cursor, len);
+        line[len] = '\0';
+        cursor = nl ? nl + 1 : cursor + len;
+        lineno++;
+        char *p = line;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (!*p || *p == ';' || *p == '\n' || *p == '#')
+            continue;
+        char text[256];
+        if (!strncmp(p, "wait", 4))
+        {
+            arg_text(p + 4, text, sizeof text);
+            double secs = atof(after_text(p + 4));
+            int ms = (int)(secs * 1000.0);
+            int waited = 0;
+            while (!screen_has(text) && waited < ms)
+            {
+                sleep_ms(50);
+                waited += 50;
+            }
+            if (!screen_has(text))
+            {
+                fprintf(s_out, "FAIL line %d: no \"%s\" after %.1f s\n", lineno, text, secs);
+                dump();
+                return 1;
+            }
+        }
+        else if (!strncmp(p, "must", 4))
+        {
+            arg_text(p + 4, text, sizeof text);
+            if (!screen_has(text))
+            {
+                fprintf(s_out, "FAIL line %d: no \"%s\"\n", lineno, text);
+                dump();
+                return 1;
+            }
+        }
+        else if (!strncmp(p, "type", 4))
+        {
+            arg_text(p + 4, text, sizeof text);
+            osisession_paste(s_sess, text);
+            while (osisession_paste_pending(s_sess) > 0)
+                sleep_ms(20);
+        }
+        else if (!strncmp(p, "key", 3))
+        {
+            arg_text(p + 3, text, sizeof text);
+            double secs = atof(after_text(p + 3));
+            int target = key_target(text);
+            if (target < 0)
+            {
+                fprintf(s_out, "FAIL line %d: no key \"%s\"\n", lineno, text);
+                return 1;
+            }
+            osisession_press(s_sess, target, 1);
+            sleep_ms(secs > 0 ? (int)(secs * 1000) : 150);
+            osisession_press(s_sess, target, 0);
+            sleep_ms(100);
+        }
+        else if (!strncmp(p, "break", 5))
+        {
+            osisession_break(s_sess);
+            sleep_ms(200);
+        }
+        else if (!strncmp(p, "sleep", 5))
+            sleep_ms((int)(atof(p + 5) * 1000.0));
+        else if (!strncmp(p, "set", 3))
+        {
+            char key[64];
+            int value = 0;
+            if (sscanf(p + 3, "%63s %d", key, &value) == 2)
+                osisession_set_int(s_sess, key, value);
+        }
+        else if (!strncmp(p, "restart", 7))
+            osisession_restart(s_sess);
+        else if (!strncmp(p, "dump", 4))
+            dump();
+        else if (!strncmp(p, "shot", 4))
+        {
+            arg_text(p + 4, text, sizeof text);
+            shot(text);
+        }
+        else if (!strncmp(p, "pass", 4))
+        {
+            fprintf(s_out, "PASS\n");
+            return 0;
+        }
+        else
+        {
+            fprintf(s_out, "FAIL line %d: what is \"%s\"?\n", lineno, p);
+            return 1;
+        }
+    }
+    fprintf(s_out, "PASS\n");
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
-    static osi_machine_t m;
-    static uint8_t bios_lo[CF_BIOS_HALF], bios_hi[CF_BIOS_HALF];
-    osi_fujinet_t *fj = NULL;
-    osi_cart_t mapper;
-    osi_machine_opts_t mo;
-    uint8_t *cart = NULL, *game = NULL;
-    uint32_t cart_n = 0, game_n = 0;
-    const char *ppm_path = NULL, *wav_path = NULL, *boip = "", *raw_path = NULL, *iolog_path = NULL;
-    const char *tick_path = NULL, *vram_path = NULL, *bios_dir = getenv("OSI_BIOS_DIR"), *bios_name = NULL;
-    FILE *raw = NULL, *vramf = NULL, *tickf = NULL;
-    int ppm_frame = -1, frames = 60, hash = 0, machine = OSI_MACHINE_OSI, type = OSI_CART_NONE;
-    bool sync = true;
-    float gain = 1.0f;
-    ev_t keys[256], ctls[256], resets[64];
-    int softresets[64];
-    int nkeys = 0, nctls = 0, nresets = 0, nsoft = 0, i, f;
-    FILE *wav = NULL;
-    uint32_t wav_bytes = 0;
-    char why[160];
-    const char *err = NULL;
+    const char *config = NULL, *data = NULL, *steps = NULL, *lib = NULL;   /* the session finds the build's */
+    const char *sets[32], *imports[32];
+    int nsets = 0, nimports = 0;
+    double seconds = 3.0;
+    char tmp[512] = "";
 
-    for (i = 1; i < argc; i++) {
-        const char *a = argv[i];
-
-        if (!strcmp(a, "-machine") && i + 1 < argc) {
-            const char *n = argv[++i];
-
-            machine = !strcmp(n, "channlf2") ? OSI_MACHINE_OSI2
-                    : !strcmp(n, "sabavdpl") ? OSI_MACHINE_VIDEOPLAY
-                    : !strcmp(n, "sabavpl2") ? OSI_MACHINE_VIDEOPLAY2 : OSI_MACHINE_OSI;
-        } else if (!strcmp(a, "-bios-dir") && i + 1 < argc) bios_dir = argv[++i];
-        else if (!strcmp(a, "-bios") && i + 1 < argc) bios_name = argv[++i];
-        else if (!strcmp(a, "-cart") && i + 1 < argc) cart = slurp(argv[++i], &cart_n);
-        else if (!strcmp(a, "-game") && i + 1 < argc) game = slurp(argv[++i], &game_n);
-        else if (!strcmp(a, "-type") && i + 1 < argc) type = type_by_name(argv[++i]);
-        else if (!strcmp(a, "-frames") && i + 1 < argc) frames = atoi(argv[++i]);
-        else if (!strcmp(a, "-hash")) hash = 1;
-        else if (!strcmp(a, "-async")) sync = false;
-        else if (!strcmp(a, "-boip") && i + 1 < argc) boip = argv[++i];
-        else if (!strcmp(a, "-gain") && i + 1 < argc) gain = (float)atof(argv[++i]);
-        else if (!strcmp(a, "-ppm") && i + 2 < argc) {
-            ppm_frame = atoi(argv[++i]);
-            ppm_path = argv[++i];
-        } else if (!strcmp(a, "-wav") && i + 1 < argc) wav_path = argv[++i];
-        else if (!strcmp(a, "-raw") && i + 1 < argc) raw_path = argv[++i];
-        else if (!strcmp(a, "-vram") && i + 1 < argc) vram_path = argv[++i];
-        else if (!strcmp(a, "-iolog") && i + 1 < argc) iolog_path = argv[++i];
-        else if (!strcmp(a, "-tick") && i + 1 < argc) tick_path = argv[++i];
-        else if (!strcmp(a, "-key") && i + 1 < argc && nkeys < 256) {
-            ev_t k;
-            if (sscanf(argv[++i], "%d:%d:%d", &k.frame, &k.a, &k.b) == 3)
-                keys[nkeys++] = k;
-        } else if (!strcmp(a, "-ctl") && i + 1 < argc && nctls < 256) {
-            ev_t c;
-            if (sscanf(argv[++i], "%d:%d:%i", &c.frame, &c.a, &c.b) == 3)
-                ctls[nctls++] = c;
-        } else if (!strcmp(a, "-reset") && i + 1 < argc && nresets < 64) {
-            ev_t r;
-            if (sscanf(argv[++i], "%d:%d", &r.frame, &r.a) == 2)
-                resets[nresets++] = r;
-        } else if (!strcmp(a, "-softreset") && i + 1 < argc && nsoft < 64) {
-            softresets[nsoft++] = atoi(argv[++i]);
-        } else {
-            fprintf(stderr, "osi_headless: unknown option %s\n", a);
+    for (int i = 1; i < argc; i++)
+    {
+        if (!strcmp(argv[i], "--config") && i + 1 < argc)
+            config = argv[++i];
+        else if (!strcmp(argv[i], "--data") && i + 1 < argc)
+            data = argv[++i];
+        else if (!strcmp(argv[i], "--steps") && i + 1 < argc)
+            steps = argv[++i];
+        else if (!strcmp(argv[i], "--fujinet-lib") && i + 1 < argc)
+            lib = argv[++i];
+        else if (!strcmp(argv[i], "--set") && i + 1 < argc && nsets < 32)
+            sets[nsets++] = argv[++i];
+        else if (!strcmp(argv[i], "--import") && i + 1 < argc && nimports < 32)
+            imports[nimports++] = argv[++i];
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
+            seconds = atof(argv[++i]);
+        else
+        {
+            fprintf(stderr, "usage: osi_headless [--config DIR] [--data DIR] [--fujinet-lib PATH]\n"
+                            "  [--set KEY=VALUE]... [--import DISK]... [--steps FILE | --seconds N]\n");
             return 2;
         }
     }
-
-    memset(&mo, 0, sizeof mo);
-    mo.machine = machine;
-    mo.bios_id = -1;
-    if (bios_dir && bios_dir[0]) {
-        const int pal2 = machine == OSI_MACHINE_OSI2 || machine == OSI_MACHINE_VIDEOPLAY2;
-        const char *first = bios_name ? bios_name : (pal2 ? "sl90025" : "sl31253");
-        char path[1024];
-        uint32_t n;
-        uint8_t *p;
-
-        snprintf(path, sizeof path, "%s/%s.rom", bios_dir, first);
-        p = slurp(path, &n);
-        memcpy(bios_lo, p, n < CF_BIOS_HALF ? n : CF_BIOS_HALF);
-        free(p);
-        snprintf(path, sizeof path, "%s/sl31254.rom", bios_dir);
-        p = slurp(path, &n);
-        memcpy(bios_hi, p, n < CF_BIOS_HALF ? n : CF_BIOS_HALF);
-        free(p);
-        mo.bios_lo = bios_lo;
-        mo.bios_hi = bios_hi;
-        mo.bios_id = !strcmp(first, "sl90025") ? OSI_ROM_SL90025 : OSI_ROM_SL31253;
+    if (!config || !data)
+    {
+        const char *t = getenv("TMPDIR");
+        snprintf(tmp, sizeof tmp, "%s/osi_headless.XXXXXX", t && *t ? t : "/tmp");
+#ifdef _WIN32
+        if (!_mktemp(tmp))
+            return 2;
+        mkdir(tmp);
+#else
+        if (!mkdtemp(tmp))
+            return 2;
+#endif
     }
-
-    if (game) {
-        if (osi_cart_init(&mapper, type != OSI_CART_NONE ? type : osi_cart_identify(game, game_n), game, game_n,
-                          &err) != 0) {
-            fprintf(stderr, "osi_headless: %s\n", err);
+    s_out = fdopen(dup(fileno(stdout)), "w");
+    if (!s_out)
+        s_out = stdout;
+    if (steps)
+    {
+        FILE *f = fopen(steps, "rb");
+        if (!f)
+        {
+            fprintf(stderr, "%s: %s\n", steps, strerror(errno));
             return 2;
         }
-        mo.cart = &mapper;
-    } else {
-        fj = osi_fujinet_create();
-        if (osi_fujinet_power_on(fj, cart, cart_n, boip, sync, why, sizeof why) != 0) {
-            fprintf(stderr, "osi_headless: %s\n", why);
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        s_steps_text = calloc(1, (size_t)n + 1);
+        if (!s_steps_text || fread(s_steps_text, 1, (size_t)n, f) != (size_t)n)
             return 2;
-        }
-        mo.cart = osi_fujinet_cart(fj);
-        mo.fujinet = fj;
+        fclose(f);
     }
-    osi_machine_init(&m, &mo);
-    osi_machine_check_cart(&m);
-    m.audio_gain = wav_path ? gain * m.route_gain : m.audio_gain;
+    char cfg_dir[600], dat_dir[600];
+    snprintf(cfg_dir, sizeof cfg_dir, "%s", config ? config : tmp);
+    snprintf(dat_dir, sizeof dat_dir, "%s%s", data ? data : tmp, data ? "" : "/data");
 
-    if (raw_path)
-        raw = fopen(raw_path, "wb");
-    if (vram_path)
-        vramf = fopen(vram_path, "wb");
-    if (tick_path)
-        tickf = fopen(tick_path, "w");
-    if (iolog_path) {
-        s_iolog = fopen(iolog_path, "w");
-        m.bus_hook = log_access;
-        m.watch = OSI_WATCH_IOW;
+    osisession_paths paths = {cfg_dir, dat_dir, lib, NULL};
+    s_sess = osisession_new(&paths);
+    if (!s_sess)
+    {
+        fprintf(stderr, "osi_headless: no session\n");
+        return 1;
     }
-    if (wav_path) {
-        uint8_t hdr[44] = { 0 };
-        wav = fopen(wav_path, "wb");
-        if (wav)
-            fwrite(hdr, 1, sizeof hdr, wav);
+    for (int i = 0; i < nsets; i++)
+    {
+        char key[64];
+        const char *eq = strchr(sets[i], '=');
+        if (!eq || eq - sets[i] >= (long)sizeof key)
+            continue;
+        memcpy(key, sets[i], (size_t)(eq - sets[i]));
+        key[eq - sets[i]] = '\0';
+        if ((eq[1] >= '0' && eq[1] <= '9') || eq[1] == '-')
+            osisession_set_int(s_sess, key, atoi(eq + 1));
+        else
+            osisession_set_str(s_sess, key, eq + 1);
+    }
+    osisession_start_opts opts;
+    osisession_default_opts(s_sess, &opts);
+    opts.enable_audio = 0;
+    opts.enable_gamepad = 0;
+    if (osisession_start(s_sess, &opts) != 0)
+    {
+        fprintf(stderr, "osi_headless: %s\n", osisession_last_error(s_sess));
+        osisession_free(s_sess);
+        return 1;
+    }
+    for (int i = 0; i < nimports; i++)
+    {
+        char dest[1024];
+        if (osisession_import_disk_to_sd(s_sess, imports[i], dest, sizeof dest) != 0)
+            fprintf(stderr, "osi_headless: %s: %s\n", imports[i], osisession_last_error(s_sess));
+        else
+            fprintf(s_out, "imported %s\n", dest);
+    }
+    if ((!lib || *lib) && !osisession_fujinet_running(s_sess) && opts.enable_fujinet &&
+        !opts.external_fujinet)
+    {
+        fprintf(s_out, "SKIP: FujiNet did not start\n");
+        osisession_free(s_sess);
+        return 77;
     }
 
-    for (f = 0; f < frames; f++) {
-        int k;
-
-        for (k = 0; k < nkeys; k++)
-            if (keys[k].frame == f)
-                m.panel_live = keys[k].b ? (m.panel_live | 1u << keys[k].a) : (m.panel_live & ~(1u << keys[k].a));
-        for (k = 0; k < nctls; k++)
-            if (ctls[k].frame == f)
-                m.ctl_live[ctls[k].a & 1] = (uint8_t)ctls[k].b;
-        for (k = 0; k < nresets; k++)
-            if (resets[k].frame == f)
-                m.reset_live = resets[k].a != 0;
-        osi_machine_run_frame(&m);
-        for (k = 0; k < nsoft; k++)
-            if (softresets[k] == f)
-                osi_machine_reset(&m);
-        if (s_iolog)
-            fprintf(s_iolog, "F %d %llu\n", f, (unsigned long long)m.cpu.cycles);
-        if (hash)
-            printf("%d %016llx\n", f, (unsigned long long)fnv64(m.fb, OSI_FB_WIDTH * OSI_FB_HEIGHT));
-        if (raw) {
-            static uint32_t argb[OSI_FB_WIDTH * OSI_FB_HEIGHT];
-            int px;
-
-            for (px = 0; px < OSI_FB_WIDTH * OSI_FB_HEIGHT; px++)
-                argb[px] = 0xff000000u | (m.fb[px] & 0xffffffu);
-            fwrite(argb, sizeof argb[0], OSI_FB_WIDTH * OSI_FB_HEIGHT, raw);
-        }
-        if (vramf) {
-            fwrite(m.vid.vram, 1, CF_VRAM_SIZE, vramf);
-            fwrite(m.vid.latch, 1, 4, vramf);
-        }
-        if (tickf) {
-            /* the tick at the vertical blank's own time (what MAME's frame notifier reads: the
-             * time is exact there), then what the console reads now, a few clocks later */
-            const unsigned boundary = (unsigned)(((unsigned __int128)m.frames_done * m.frame_as * 60u) /
-                                                 UINT64_C(1000000000000000000)) & 0xffff;
-
-            fprintf(tickf, "%d %u %u\n", f, boundary,
-                    (unsigned)osi_machine_peek(&m, OSI_PEEK_PROG, 0xfc0f) << 8 |
-                        osi_machine_peek(&m, OSI_PEEK_PROG, 0xfc0e));
-        }
-        if (f == ppm_frame && ppm_path)
-            write_ppm(ppm_path, m.fb);
-        if (wav) {
-            int16_t pcm[OSI_AUDIO_MAX];
-            int n;
-
-            for (n = 0; n < m.out_frames; n++) {
-                float s = m.out[2 * n];
-                {   /* MAME's wav writer: clamp(int(sample * 32768)) */
-                    int v = (int)(s * 32768.0f);
-
-                    pcm[n] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-                }
-            }
-            fwrite(pcm, 2, (size_t)m.out_frames, wav);
-            wav_bytes += (uint32_t)m.out_frames * 2u;
-        }
+    int rc = 0;
+    if (steps)
+        rc = run_steps();
+    else
+    {
+        sleep_ms((int)(seconds * 1000.0));
+        dump();
     }
-    if (raw)
-        fclose(raw);
-    if (vramf)
-        fclose(vramf);
-    if (tickf)
-        fclose(tickf);
-    if (s_iolog)
-        fclose(s_iolog);
-    if (wav) {
-        uint8_t h[44];
-        uint32_t rate = OSI_AUDIO_RATE, byterate = OSI_AUDIO_RATE * 2u, riff = 36 + wav_bytes;
-
-        memcpy(h, "RIFF", 4); memcpy(h + 4, &riff, 4); memcpy(h + 8, "WAVEfmt ", 8);
-        h[16] = 16; h[17] = h[18] = h[19] = 0; h[20] = 1; h[21] = 0; h[22] = 1; h[23] = 0;
-        memcpy(h + 24, &rate, 4); memcpy(h + 28, &byterate, 4);
-        h[32] = 2; h[33] = 0; h[34] = 16; h[35] = 0; memcpy(h + 36, "data", 4);
-        memcpy(h + 40, &wav_bytes, 4);
-        fseek(wav, 0, SEEK_SET);
-        fwrite(h, 1, 44, wav);
-        fclose(wav);
-    }
-    fprintf(stderr, "osi_headless: %d frames, pc=%04x, %llu instructions%s%s\n", frames, (unsigned)f8_pc(&m.cpu),
-            (unsigned long long)m.cpu.instructions, m.parked ? ", PARKED: " : "", m.parked ? m.park_why : "");
-    if (fj)
-        osi_fujinet_destroy(fj);
-    free(cart);
-    free(game);
-    return 0;
+    osisession_free(s_sess);
+    return rc;
 }

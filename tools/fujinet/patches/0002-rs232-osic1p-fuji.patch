@@ -1,0 +1,18 @@
+The FujiNet Go OSI desktop's runtime is the RS232 PC build, whose Fuji device
+is the plain rs232Fuji: the Challenger 1P card's osic1pFuji (CONFIG boots from
+slot 1 as /autorun.65d) is chosen only under PINMAP_FUJIVERSAL_OSIC1P, a board
+the PC build never defines. Pick it for this runtime too. Drop this patch once
+the firmware selects osic1pFuji for a PC build by itself.
+
+diff --git a/lib/device/device.h b/lib/device/device.h
+--- a/lib/device/device.h
++++ b/lib/device/device.h
+@@ -50,7 +50,7 @@
+ # elif defined(PINMAP_FUJIVERSAL_TRS80M1)
+ #  include "rs232/trs80m1Fuji.h"
+     using PlatformFuji = trs80m1Fuji;
+-# elif defined(PINMAP_FUJIVERSAL_OSIC1P)
++# elif defined(PINMAP_FUJIVERSAL_OSIC1P) || !defined(ESP_PLATFORM)
+ #  include "rs232/osic1pFuji.h"
+     using PlatformFuji = osic1pFuji;
+ # else

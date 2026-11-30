@@ -37,7 +37,3 @@ foreach(_frag IN LISTS _osi_test_fragments)
   include("${_frag}")
 endforeach()
 
-# These need the session layer, which needs SDL3.
-if(TARGET osi_session AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/session.test.cmake")
-  include("${CMAKE_CURRENT_SOURCE_DIR}/session.test.cmake")
-endif()

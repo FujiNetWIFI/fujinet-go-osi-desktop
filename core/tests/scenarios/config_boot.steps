@@ -1,0 +1,7 @@
+; CONFIG boots from the card's drive A (the app answers the ROM's D) and lists
+; the hosts, the SD folder first.
+wait "HOST SLOTS" 60
+sleep 1
+must "1 SD"
+dump
+pass

@@ -51,6 +51,11 @@ KBD_MAC_FIXED = {
     "Ctrl+,": "⌘,",
     "Ctrl+Shift+H": "⌘?",
     "Shift+F8": "⇧F8",
+    # Control is the C1P's CTRL on a Mac too, so the app's clipboard keys are
+    # Command's own there
+    "Ctrl+Shift+C": "⌘C",
+    "Ctrl+Shift+V": "⌘V",
+    "Ctrl+Shift+Q": "⌘Q",
 }
 
 # A non-last table column wider than this squeezes the last one.
