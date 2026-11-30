@@ -177,15 +177,39 @@ static void write_file(const char *path, const char *text)
     }
 }
 
+/* A fresh folder for the files the test writes. Ubuntu's MinGW (msvcrt) has
+ * no mkdtemp. */
+static int make_temp_dir(char *dir, size_t size)
+{
+    const char *base = getenv("TMPDIR");
+#ifdef _WIN32
+    if (!base || !*base)
+        base = getenv("TEMP");
+#endif
+    if (!base || !*base)
+        base = "/tmp";
+    for (int tries = 0; tries < 100; tries++)
+    {
+        snprintf(dir, size, "%s/osidbg-%ld-%d", base, (long)time(NULL), rand() % 100000 + tries);
+#ifdef _WIN32
+        if (mkdir(dir) == 0)
+#else
+        if (mkdir(dir, 0700) == 0)
+#endif
+            return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
     char buf[512], text[256];
     int addr;
     uint64_t serial;
     osidebug_cpu regs, regs2;
-    char dir[] = "/tmp/osidbgXXXXXX";
+    char dir[512];
 
-    if (!mkdtemp(dir))
+    if (!make_temp_dir(dir, sizeof dir))
     {
         printf("FAIL: no temp directory\n");
         return 1;
