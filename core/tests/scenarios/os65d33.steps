@@ -1,0 +1,25 @@
+; OS-65D 3.3 from the SD folder: CONFIG opens the SD host, mounts the disk in
+; drive A read-only, and ESC boots it through the card's floppy. Run with
+; --import os65d33.65d (the firmware's pico/osic1p/tools/fetch-disks.sh fetches it).
+wait "HOST SLOTS" 60
+sleep 1
+type \r
+wait "OS65D33.65D" 30
+sleep 1
+; past the folder's header line to the disk
+type D
+sleep 1
+type \r
+wait "RET R/O W R/W" 20
+sleep 1
+type \r
+wait "ESC BACK TO THE HOSTS" 20
+sleep 1
+key ESC 0.3
+wait "HOST SLOTS" 20
+sleep 1
+key ESC 0.3
+wait "OS-65D V3.3" 120
+wait "A*" 60
+dump
+pass

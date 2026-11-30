@@ -92,7 +92,9 @@ static int shot(const char *path)
 }
 
 /* The quoted or bare argument after the command, with \r \n \e. */
-static void arg_text(const char *p, char *out, int outsz)
+/* `rest`: an unquoted argument runs to the end of the line (type); otherwise it
+ * is one word. */
+static void arg_text_ex(const char *p, char *out, int outsz, int rest)
 {
     while (*p == ' ' || *p == '\t')
         p++;
@@ -104,7 +106,7 @@ static void arg_text(const char *p, char *out, int outsz)
     {
         if (quoted && *p == '"')
             break;
-        if (!quoted && (*p == '\n' || *p == '\r'))
+        if (!quoted && (*p == '\n' || *p == '\r' || (!rest && (*p == ' ' || *p == '\t'))))
             break;
         if (*p == '\\' && p[1])
         {
@@ -116,6 +118,11 @@ static void arg_text(const char *p, char *out, int outsz)
         out[n++] = *p++;
     }
     out[n] = '\0';
+}
+
+static void arg_text(const char *p, char *out, int outsz)
+{
+    arg_text_ex(p, out, outsz, 0);
 }
 
 static const char *after_text(const char *p)
@@ -201,7 +208,7 @@ static int run_steps(void)
         }
         else if (!strncmp(p, "type", 4))
         {
-            arg_text(p + 4, text, sizeof text);
+            arg_text_ex(p + 4, text, sizeof text, 1);
             osisession_paste(s_sess, text);
             while (osisession_paste_pending(s_sess) > 0)
                 sleep_ms(20);

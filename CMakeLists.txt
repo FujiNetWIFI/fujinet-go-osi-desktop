@@ -13,7 +13,7 @@ endif()
 # The version lives here and nowhere else: the About boxes, the macOS bundle
 # and the release workflow all take it from PROJECT_VERSION, and cutting a tag
 # checks that the tag agrees with it (see "Cutting a release" in the README).
-project(fujinet-go-osi-desktop VERSION 0.3.0 LANGUAGES C CXX)
+project(fujinet-go-osi-desktop VERSION 0.1.0 LANGUAGES C CXX)
 
 add_compile_definitions(OSI_VERSION_STRING="${PROJECT_VERSION}")
 
@@ -33,19 +33,6 @@ endif()
 # machine can still build the others (or just the core + tests).
 set(FRONTEND "all" CACHE STRING
     "Frontend to build: gnome, kde, macos, windows, all, none")
-
-# The console's BIOS is never shipped: FujiNet's programs run on the app's
-# own stand-in (core/osi/stub.asm) and the user imports the real one for
-# Videocarts ("Import BIOS..."). WITH_OSI_ROMS:
-#   OFF (default) -- nothing copyrighted is embedded. Every artifact this
-#                    repository publishes is built this way, and
-#                    core/tests/no_embedded_roms.py checks the claim against
-#                    the shipped binaries with a developer's own dumps in
-#                    tools/roms/local (it SKIPs when there are none, as in CI).
-#   ON            -- embed the BIOS found in tools/roms/local so a development
-#                    build has it from the first start. NOT for redistribution.
-# See COMPLIANCE.md.
-option(WITH_OSI_ROMS "Embed the Channel F BIOS found in tools/roms/local (see COMPLIANCE.md)" OFF)
 
 # Included here, at the top of the tree, so every subdirectory sees the
 # *variables* it defines: GNUInstallDirs caches CMAKE_INSTALL_DATADIR as an
@@ -100,34 +87,19 @@ if(FRONTEND STREQUAL "windows" OR (FRONTEND STREQUAL "all" AND WIN32))
   add_frontend(windows)
 endif()
 
-# The ROM-less claim, checked on every binary we build.
-#
-# Registered at the top level rather than in core/ so it can be pointed at the
-# frontend executables: those are the artifacts a user actually downloads, and
-# they link differently from the test binaries.
-if(NOT WITH_OSI_ROMS)
-  find_package(Python3 COMPONENTS Interpreter)
-  set(OSI_ROM_CHECK_TARGETS "")
-  if(TARGET boot_smoke)
-    list(APPEND OSI_ROM_CHECK_TARGETS boot_smoke)
-  endif()
+# The C1P's ROMs are compiled into every binary (COMPLIANCE.md); this checks
+# each frontend executable really carries all seven (core/tests/bios_embedded.py).
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
   foreach(_fe gnome kde macos windows)
     if(TARGET fujinet-go-osi-${_fe})
-      list(APPEND OSI_ROM_CHECK_TARGETS fujinet-go-osi-${_fe})
+      add_test(NAME bios_embedded_${_fe}
+               COMMAND "${Python3_EXECUTABLE}" -I
+                       "${CMAKE_SOURCE_DIR}/core/tests/bios_embedded.py"
+                       "$<TARGET_FILE:fujinet-go-osi-${_fe}>"
+                       "${CMAKE_SOURCE_DIR}/tools/roms")
     endif()
   endforeach()
-  if(Python3_Interpreter_FOUND)
-    foreach(_t IN LISTS OSI_ROM_CHECK_TARGETS)
-      add_test(NAME no_embedded_roms_${_t}
-               COMMAND "${Python3_EXECUTABLE}"
-                       "${CMAKE_SOURCE_DIR}/core/tests/no_embedded_roms.py"
-                       "$<TARGET_FILE:${_t}>"
-                       "${CMAKE_SOURCE_DIR}/tools/roms/local")
-      # SKIPs (ctest 77) rather than fails when tools/roms has no real ROM to
-      # probe with -- true of every CI/release checkout.
-      set_tests_properties(no_embedded_roms_${_t} PROPERTIES SKIP_RETURN_CODE 77)
-    endforeach()
-  endif()
 endif()
 
 # Application icons (rendered from source art by tools/icons/make-icons.py).
@@ -142,8 +114,8 @@ set(OSI_ICON_SIZES 16 24 32 48 64 128 192 256 512)
 set(OSI_ICON_TARGETS_AND_IDS
   fujinet-go-osi-gnome online.fujinet.go.osi.gnome
   fujinet-go-osi-kde online.fujinet.go.osi.kde)
-list(LENGTH OSI_ICON_TARGETS_AND_IDS _arc_icon_n)
-math(EXPR _osi_icon_last "${_arc_icon_n} - 1")
+list(LENGTH OSI_ICON_TARGETS_AND_IDS _osi_icon_n)
+math(EXPR _osi_icon_last "${_osi_icon_n} - 1")
 foreach(_i RANGE 0 ${_osi_icon_last} 2)
   list(GET OSI_ICON_TARGETS_AND_IDS ${_i} _target)
   math(EXPR _j "${_i} + 1")
@@ -175,7 +147,7 @@ set(CPACK_PACKAGE_VENDOR "FujiNet")
 set(CPACK_PACKAGE_CONTACT "https://github.com/FujiNetWIFI/fujinet-go-osi-desktop/issues")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://fujinet.online/")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
-    "Self-contained Fairchild Channel F with built-in FujiNet")
+    "Self-contained Ohio Scientific Challenger 1P with built-in FujiNet")
 set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_SOURCE_DIR}/LICENSE")
 set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
 set(CPACK_STRIP_FILES ON)

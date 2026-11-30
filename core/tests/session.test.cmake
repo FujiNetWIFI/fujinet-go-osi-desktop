@@ -25,3 +25,19 @@ osi_session_test(osi_headless osi_headless.c)
 add_test(NAME config_boot
          COMMAND osi_headless --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/config_boot.steps")
 set_tests_properties(config_boot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL ON)
+
+# BASIC from cold, typed through the typing table, no FujiNet.
+add_test(NAME basic_typing
+         COMMAND osi_headless --fujinet-lib "" --set boot_fujinet=0
+                 --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/basic_typing.steps")
+set_tests_properties(basic_typing PROPERTIES TIMEOUT 120)
+
+# OS-65D 3.3 through CONFIG (local only: the disk is the firmware rig's,
+# OSI_DISKS=<dir of .65d images>; SKIPs without it).
+set(OSI_DISKS "$ENV{OSI_DISKS}" CACHE PATH "Folder of the firmware rig's .65d disks (local tests)")
+if(OSI_DISKS AND EXISTS "${OSI_DISKS}/os65d33.65d")
+  add_test(NAME os65d33
+           COMMAND osi_headless --import "${OSI_DISKS}/os65d33.65d"
+                   --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/os65d33.steps")
+  set_tests_properties(os65d33 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL ON)
+endif()

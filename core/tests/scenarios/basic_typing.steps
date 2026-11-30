@@ -1,0 +1,18 @@
+; BASIC from cold, typed like a user: the typing table makes the characters
+; the C1P's keyboard can (letters in capitals with SHIFT LOCK down). Not @: in
+; OSI BASIC it deletes the line being typed, as on the C1P.
+wait "D/C/W/M" 10
+type C
+wait "MEMORY SIZE" 10
+type \r
+wait "TERMINAL WIDTH" 10
+type \r
+wait "OK" 20
+type print 2+3*4\r
+wait "14" 10
+type PRINT "!#$%&'()*+,-./:;<=>?"\r
+wait "!#$%&'()*+,-./:;<=>?" 10
+type PRINT "ABCXYZ 0123456789"\r
+wait "ABCXYZ 0123456789" 10
+dump
+pass
