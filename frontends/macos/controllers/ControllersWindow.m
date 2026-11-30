@@ -1,42 +1,36 @@
 /*
- * OsiControllersWindow -- the AppKit Controllers panel: the Channel F's
- * console panel (RESET and the four numbered buttons) and its two hand
- * controllers, drawn from the session's layout (osisession_controls_layout)
- * with NSBezierPath, so every frontend shows the same console; the gamepads
- * and the player each drives; and Map mode.
+ * OsiControllersWindow -- the AppKit Controllers panel: the Challenger 1P's
+ * keyboard on its putty deck under the CHALLENGER 1P nameplate, and its two
+ * joysticks, drawn from the session's layout (osisession_controls_layout)
+ * with NSBezierPath, so every frontend shows the same machine; the gamepads
+ * and the joystick each drives; and Map mode.
  *
- * Each hand controller is the one knob with four axes, shown twice: from
- * above (a ring of eight direction wedges round the knob, which shifts toward
- * the held direction, turns when twisted, shrinks when pushed and grows when
- * pulled, with a twist arrow either side) and from the side (the handle, with
- * PULL above and PUSH below, and the knob's height). One custom-drawn view
- * (OsiConsoleView) paints the console and takes the mouse; the layout, the
- * exact hit shapes and the stick maths are the core's.
+ * One custom-drawn view (OsiConsoleView) paints the skin and takes the mouse;
+ * the layout, the hit test (osisession_controls_hit) and the stick maths
+ * (osisession_stick_from_vector) are the core's. Parts the machine sees held
+ * -- host keyboard, gamepads and the mouse -- are filled with the accent, so
+ * the panel doubles as an input tester. SHIFT LOCK is drawn pressed with its
+ * lamp lit while it is latched.
  *
- * Gestures: drag on the stick = eight ways (nothing near the middle); a press
- * on the cap pushes, a right-press or Control-press pulls; the wheel and the
- * trackpad's scroll twist (a notch each, coalesced); a press on a wedge, a
- * twist or PULL/PUSH arrow, or a console button holds it. The pointer is its
- * own input source (osisession_pointer_set), so the panel lets go of
- * everything the mouse holds when it is hidden, rebuilt or loses key status.
- *
- * What the console sees held -- host keyboard, gamepads and the mouse -- is
- * painted in the accent, so the panel doubles as an input tester for a new
- * gamepad. Keys typed with the panel key go to the console as in the main
- * window; no view here takes the keyboard, so the panel itself is the first
- * responder.
+ * Mouse: a press on a key, SHIFT LOCK, BREAK, an arrow or a fire button holds
+ * it until the button is released (osisession_pointer_press; SHIFT LOCK
+ * toggles on the press); a drag from a stick's base is the joystick, eight
+ * ways (osisession_pointer_joy). The pointer is its own input source, so the
+ * panel lets go of everything it holds when it is hidden, rebuilt or loses key
+ * status. Keys typed with the panel key go to the C1P as in the main window; no
+ * view here takes the keyboard, so the panel itself is the first responder.
  *
  * FIXED SIZE: an NSPanel without a resize mask, sized from its contents. Only
  * a rebuild resizes it; the top edge stays put. Hidden at start, ordered out
  * rather than closed, so its position survives. The 30 Hz poll runs only
  * while the panel can be seen.
  *
- * MAP MODE: Map arms a two-step rebind -- click a control on the picture or
- * choose one from the list (all OSI_TARGET_COUNT targets, the app's own
- * actions among them), then press a key or a gamepad button; the next one is
- * bound and whatever held it is told so in the status line. Esc cancels the
- * pick; typed keys are not typed while Map is armed. Rebinding steals the key
- * from its old target.
+ * MAP MODE: Map arms a two-step rebind -- click a part on the picture or
+ * choose one from the list (every valid target, the keys with no part on the
+ * picture and the app's own actions among them), then press a key or a gamepad
+ * button; the next one is bound and whatever held it is told so in the status
+ * line. Esc cancels the pick; typed keys are not typed while Map is armed.
+ * Rebinding steals the key from its old target.
  *
  * Written to the family's AppKit pattern; built and verified on CI only (no
  * Apple toolchain here).
@@ -53,20 +47,16 @@
 #include <math.h>
 #include <string.h>
 
-#define UNIT        36.0    /* points per layout unit (a console button's width) */
+#define UNIT        36.0    /* points per layout unit (a key's pitch) */
 #define MARGIN      14.0
-#define WOOD_H      10.0    /* the walnut strip along the top of the case */
-#define HEADER_H    36.0    /* the strip and the nameplate above the panel */
-#define MAX_CTL     64      /* room for the core's 35 controls */
+#define MAX_CTL     128     /* room for the core's controls */
 #define TITLE_H     18.0
 #define ROW_H       26.0
-#define EFF_W      120.0
+#define EFF_W      130.0
 #define POPUP_W    120.0
 #define BTN_H       28.0
 #define MAX_PAD_ROWS 3
 #define SLOW_TICKS   8      /* the 30 Hz tick's 250 ms part */
-#define NOTCH_PT    12.0    /* trackpad points that make one twist notch */
-#define MAX_NOTCHES  4      /* per scroll event */
 
 static NSString *nsstr(const char *s)
 {
@@ -90,8 +80,20 @@ static NSColor *rgb(uint32_t v)
                                alpha:1.0];
 }
 
-/* Lines of text centred in r, the font shrunk (to 6 pt) until they fit. */
-static void drawFitted(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColor *ink)
+/* A colour a part of the way (0..1) toward another. */
+static NSColor *mix(uint32_t a, uint32_t b, double t)
+{
+    const double ar = ((a >> 16) & 0xff), ag = ((a >> 8) & 0xff), ab = (a & 0xff);
+    const double br = ((b >> 16) & 0xff), bg = ((b >> 8) & 0xff), bb = (b & 0xff);
+    return [NSColor colorWithSRGBRed:(ar + (br - ar) * t) / 255.0
+                               green:(ag + (bg - ag) * t) / 255.0
+                                blue:(ab + (bb - ab) * t) / 255.0
+                               alpha:1.0];
+}
+
+/* Lines of text centred in r, the font shrunk (to 5 pt) until they fit. */
+static void drawFitted(NSString *text, NSRect r, CGFloat size, NSFontWeight weight, NSColor *ink,
+                       CGFloat kern)
 {
     NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
     const CGFloat nlines = (CGFloat)[lines count];
@@ -101,9 +103,10 @@ static void drawFitted(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColo
     NSDictionary *attrs = nil;
     CGFloat lineH = 0;
     for (;;) {
-        NSFont *font = bold ? [NSFont boldSystemFontOfSize:size] : [NSFont systemFontOfSize:size];
+        NSFont *font = [NSFont systemFontOfSize:size weight:weight];
         attrs = @{ NSFontAttributeName: font,
                    NSParagraphStyleAttributeName: para,
+                   NSKernAttributeName: @(kern),
                    NSForegroundColorAttributeName: ink };
         CGFloat w = 0;
         lineH = 0;
@@ -112,7 +115,7 @@ static void drawFitted(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColo
             if (s.width > w) w = s.width;
             if (s.height > lineH) lineH = s.height;
         }
-        if ((w <= r.size.width && lineH * nlines <= r.size.height + 2) || size <= 6) break;
+        if ((w <= r.size.width && lineH * nlines <= r.size.height + 2) || size <= 5) break;
         size -= 0.5;
     }
     CGFloat y = r.origin.y + floor((r.size.height - lineH * nlines) / 2);
@@ -122,65 +125,31 @@ static void drawFitted(NSString *text, NSRect r, CGFloat size, BOOL bold, NSColo
     }
 }
 
-/* The sector of a ring between radii r0 and r1, centred on centreDeg and
- * halfDeg either side of it. Angles are mathematical (counter-clockwise as
- * seen, 0 = right); the view is flipped, so y is subtracted. Straight
- * segments, so nothing depends on how AppKit turns arcs in a flipped view. */
-static NSBezierPath *ringSector(NSPoint c, CGFloat r0, CGFloat r1, double centreDeg, double halfDeg)
+/* An arrow head in r, pointing the way act says (1 << OSI_JOY_*). */
+static NSBezierPath *arrowPath(NSRect r, unsigned act)
 {
+    const CGFloat cx = NSMidX(r), cy = NSMidY(r);
+    const CGFloat s = fmin(r.size.width, r.size.height) * 0.28;
     NSBezierPath *p = [NSBezierPath bezierPath];
-    const int steps = 8;
-    for (int i = 0; i <= steps; i++) {
-        const double a = (centreDeg - halfDeg + 2.0 * halfDeg * i / steps) * M_PI / 180.0;
-        const NSPoint pt = NSMakePoint(c.x + r1 * cos(a), c.y - r1 * sin(a));
-        if (i == 0) [p moveToPoint:pt]; else [p lineToPoint:pt];
-    }
-    for (int i = steps; i >= 0; i--) {
-        const double a = (centreDeg - halfDeg + 2.0 * halfDeg * i / steps) * M_PI / 180.0;
-        [p lineToPoint:NSMakePoint(c.x + r0 * cos(a), c.y - r0 * sin(a))];
+    if (act & (1u << OSI_JOY_UP)) {
+        [p moveToPoint:NSMakePoint(cx, cy - s)];
+        [p lineToPoint:NSMakePoint(cx + s, cy + s)];
+        [p lineToPoint:NSMakePoint(cx - s, cy + s)];
+    } else if (act & (1u << OSI_JOY_DOWN)) {
+        [p moveToPoint:NSMakePoint(cx, cy + s)];
+        [p lineToPoint:NSMakePoint(cx + s, cy - s)];
+        [p lineToPoint:NSMakePoint(cx - s, cy - s)];
+    } else if (act & (1u << OSI_JOY_LEFT)) {
+        [p moveToPoint:NSMakePoint(cx - s, cy)];
+        [p lineToPoint:NSMakePoint(cx + s, cy - s)];
+        [p lineToPoint:NSMakePoint(cx + s, cy + s)];
+    } else {
+        [p moveToPoint:NSMakePoint(cx + s, cy)];
+        [p lineToPoint:NSMakePoint(cx - s, cy - s)];
+        [p lineToPoint:NSMakePoint(cx - s, cy + s)];
     }
     [p closePath];
     return p;
-}
-
-/* The direction a wedge points, in degrees, from its contacts. */
-static double wedgeAngle(unsigned acts)
-{
-    const int x = (int)((acts >> OSI_ACT_RIGHT) & 1u) - (int)((acts >> OSI_ACT_LEFT) & 1u);
-    const int y = (int)((acts >> OSI_ACT_FORWARD) & 1u) - (int)((acts >> OSI_ACT_BACK) & 1u);
-    return atan2((double)y, (double)x) * 180.0 / M_PI;
-}
-
-/* An open circular arrow about c: from fromDeg to toDeg (increasing is
- * counter-clockwise as seen), with its head at the end. */
-static void strokeArcArrow(NSPoint c, CGFloat radius, double fromDeg, double toDeg, NSColor *ink)
-{
-    const double dir = toDeg >= fromDeg ? 1.0 : -1.0;
-    NSBezierPath *arc = [NSBezierPath bezierPath];
-    BOOL first = YES;
-    for (double a = fromDeg; dir > 0 ? a <= toDeg : a >= toDeg; a += dir * 10.0) {
-        const double t = a * M_PI / 180.0;
-        const NSPoint pt = NSMakePoint(c.x + radius * cos(t), c.y - radius * sin(t));
-        if (first) [arc moveToPoint:pt]; else [arc lineToPoint:pt];
-        first = NO;
-    }
-    arc.lineWidth = 2.5;
-    arc.lineCapStyle = NSLineCapStyleRound;
-    [ink setStroke];
-    [arc stroke];
-
-    /* the head: along the tangent at the end */
-    const double e = toDeg * M_PI / 180.0;
-    const NSPoint end = NSMakePoint(c.x + radius * cos(e), c.y - radius * sin(e));
-    const NSPoint tng = NSMakePoint(-dir * sin(e), -dir * cos(e));
-    const NSPoint nrm = NSMakePoint(-tng.y, tng.x);
-    NSBezierPath *head = [NSBezierPath bezierPath];
-    [head moveToPoint:NSMakePoint(end.x + tng.x * 7, end.y + tng.y * 7)];
-    [head lineToPoint:NSMakePoint(end.x + nrm.x * 5, end.y + nrm.y * 5)];
-    [head lineToPoint:NSMakePoint(end.x - nrm.x * 5, end.y - nrm.y * 5)];
-    [head closePath];
-    [ink setFill];
-    [head fill];
 }
 
 /* ---- views --------------------------------------------------------------------- */
@@ -207,32 +176,17 @@ static void strokeArcArrow(NSPoint c, CGFloat radius, double fromDeg, double toD
 - (void)panelFlagsChanged:(NSEvent *)e;
 @end
 
-/* What a hand controller's knob looks like now, eased toward where the held
- * contacts put it: the tilt (-1..1, +x right, +y away from the player), the
- * twist (-1 counter-clockwise .. 1 clockwise) and the axis (-1 pushed down ..
- * 1 pulled up). */
-typedef struct { double tx, ty, twist, axis; } OsiKnob;
-
-static double ease(double cur, double target)
-{
-    const double d = target - cur;
-    return fabs(d) < 0.01 ? target : cur + d * 0.5;
-}
-
-/* The console: the charcoal case with its walnut strip, the panel's buttons
- * and the two hand controllers. Everything on it is drawn here and hit-tested
- * here (by the core). */
+/* The skin: the deck, the nameplate, the keys and the two joysticks. Everything
+ * on it is drawn here and hit-tested by the core. */
 @interface OsiConsoleView : OsiFlippedView
 @property (nonatomic) osisession *session;
 @property (nonatomic, weak) OsiControllersWindow *owner;
-@property (nonatomic, copy) NSString *title;
 @property (nonatomic) BOOL mapping;          /* Map armed: bindings shown, nothing lit */
-@property (nonatomic) int mapTarget;         /* the control waiting for a key, or -1 */
-@property (nonatomic) BOOL showKeys;         /* the bound host key as a small legend */
+@property (nonatomic) int mapTarget;         /* the part waiting for a key, or -1 */
+@property (nonatomic) BOOL showKeys;         /* the bound host key as the small legend */
 @property (nonatomic, readonly) NSSize contentSize;
 - (void)configureForMachine:(int)machine;
-/* Reads what the console sees held and moves the knobs toward it; redraws
- * when anything changed. */
+/* Reads what the machine sees held; redraws when anything changed. */
 - (void)poll;
 /* Lets go of everything the pointer holds. */
 - (void)letGo;
@@ -245,18 +199,13 @@ static double ease(double cur, double target)
     float _lw, _lh;
     NSSize _size;
     BOOL _lit[MAX_CTL];
-    unsigned _held[2];
-    OsiKnob _knob[2];
+    unsigned _dirs[OSI_PLAYERS];      /* each stick's held directions */
 
     /* the mouse */
-    int _downIdx;                /* the control pressed, or -1 */
-    int _downPort;               /* the controller whose pointer mask is set, or -1 */
-    int _downTarget;             /* the console button held, or -1 */
+    int _downIdx;                /* the part pressed, or -1 */
+    int _downTarget;             /* the target the pointer holds down, or -1 */
+    int _downPort;               /* the stick being dragged, or -1 */
     unsigned _downMask;
-    unsigned _axisBit;           /* a cap press: push, or pull */
-    BOOL _stickDrag, _fromCap, _moved;
-    NSPoint _downPt;
-    CGFloat _wheel;              /* scroll not yet turned into notches */
 }
 
 - (instancetype)initWithFrame:(NSRect)frame
@@ -264,17 +213,15 @@ static double ease(double cur, double target)
     self = [super initWithFrame:frame];
     if (!self) return nil;
     _downIdx = -1;
-    _downPort = -1;
     _downTarget = -1;
+    _downPort = -1;
     _mapTarget = -1;
     return self;
 }
 
-- (BOOL)isOpaque { return YES; }
+- (BOOL)isOpaque { return NO; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { (void)e; return YES; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
-/* a Control-click is a pull, not a context menu */
-- (NSMenu *)menuForEvent:(NSEvent *)e { (void)e; return nil; }
 
 - (NSSize)contentSize { return _size; }
 
@@ -284,8 +231,9 @@ static double ease(double cur, double target)
     _ctl = osisession_controls_layout(machine, &_n, &_lw, &_lh);
     if (!_ctl) _n = 0;
     if (_n > MAX_CTL) _n = MAX_CTL;
-    _size = NSMakeSize(ceil(_lw * UNIT) + 2 * MARGIN, HEADER_H + ceil(_lh * UNIT) + MARGIN);
+    _size = NSMakeSize(ceil(_lw * UNIT) + 2 * MARGIN, ceil(_lh * UNIT) + 2 * MARGIN);
     memset(_lit, 0, sizeof _lit);
+    memset(_dirs, 0, sizeof _dirs);
     [self setNeedsDisplay:YES];
 }
 
@@ -293,10 +241,10 @@ static double ease(double cur, double target)
 
 - (NSRect)rectOf:(const osi_control *)c
 {
-    return NSMakeRect(MARGIN + c->x * UNIT, HEADER_H + c->y * UNIT, c->w * UNIT, c->h * UNIT);
+    return NSMakeRect(MARGIN + c->x * UNIT, MARGIN + c->y * UNIT, c->w * UNIT, c->h * UNIT);
 }
 
-/* The STICK of a controller: its centre and its radius, in view points. */
+/* The STICK of a joystick: its centre and its radius, in view points. */
 - (BOOL)stickOfPort:(int)port centre:(NSPoint *)centre radius:(CGFloat *)radius
 {
     for (int i = 0; i < _n; i++) {
@@ -310,87 +258,36 @@ static double ease(double cur, double target)
     return NO;
 }
 
-/* The controller whose block a point is in, or -1 (the captions give the
- * blocks: a column from the caption down). */
-- (int)controllerAt:(NSPoint)p
-{
-    for (int i = 0; i < _n; i++) {
-        const osi_control *c = &_ctl[i];
-        if (c->kind != OSI_CTL_CAPTION || c->port < 0) continue;
-        const NSRect r = [self rectOf:c];
-        if (p.x >= r.origin.x && p.x < NSMaxX(r) && p.y >= r.origin.y &&
-            p.y < HEADER_H + _lh * UNIT)
-            return c->port;
-    }
-    return -1;
-}
-
 /* ---- the held state --------------------------------------------------------------- */
 
 - (void)poll
 {
     BOOL dirty = NO;
-    if (self.mapping) {
-        _held[0] = _held[1] = 0;
-    } else {
-        _held[0] = osisession_buttons_held(_session, 0);
-        _held[1] = osisession_buttons_held(_session, 1);
-    }
-    /* the stick's contacts, with opposite ones cancelling */
-    unsigned stick[2];
-    for (int p = 0; p < 2; p++) {
-        unsigned s = _held[p] & ((1u << OSI_ACT_RIGHT) | (1u << OSI_ACT_LEFT) |
-                                 (1u << OSI_ACT_BACK) | (1u << OSI_ACT_FORWARD));
-        if ((s & (1u << OSI_ACT_RIGHT)) && (s & (1u << OSI_ACT_LEFT)))
-            s &= ~((1u << OSI_ACT_RIGHT) | (1u << OSI_ACT_LEFT));
-        if ((s & (1u << OSI_ACT_BACK)) && (s & (1u << OSI_ACT_FORWARD)))
-            s &= ~((1u << OSI_ACT_BACK) | (1u << OSI_ACT_FORWARD));
-        stick[p] = s;
-    }
-
+    unsigned dirs[OSI_PLAYERS] = { 0, 0 };
     for (int i = 0; i < _n; i++) {
         const osi_control *c = &_ctl[i];
         BOOL on = NO;
         switch (c->kind) {
-        case OSI_CTL_BUTTON:
-            on = !self.mapping && osisession_key_held(_session, c->target - OSI_TARGET_KEY(0)) != 0;
-            break;
-        case OSI_CTL_RESET:
-            on = !self.mapping && osisession_switch_held(_session, c->target - OSI_TARGET_SWITCH(0)) != 0;
-            break;
-        case OSI_CTL_DIRECTION:
-            /* the wedge the stick is in: a diagonal lights only its own */
-            on = c->port >= 0 && c->port < 2 && c->act_mask != 0 && stick[c->port] == c->act_mask;
-            break;
-        case OSI_CTL_TWIST:
-        case OSI_CTL_AXIS:
-            on = c->port >= 0 && c->port < 2 && (_held[c->port] & c->act_mask) != 0;
+        case OSI_CTL_KEY:
+        case OSI_CTL_LATCH:
+        case OSI_CTL_BREAK:
+        case OSI_CTL_JOY_DIR:
+        case OSI_CTL_JOY_FIRE:
+            on = !self.mapping && c->target >= 0 && osisession_target_held(_session, c->target) != 0;
             break;
         default:
             break;
         }
+        if (on && c->kind == OSI_CTL_JOY_DIR && c->port >= 0 && c->port < OSI_PLAYERS)
+            dirs[c->port] |= c->act_mask;
         if (on != _lit[i]) {
             _lit[i] = on;
             dirty = YES;
         }
     }
-
-    for (int p = 0; p < 2; p++) {
-        double tx = (double)((stick[p] >> OSI_ACT_RIGHT) & 1u) - (double)((stick[p] >> OSI_ACT_LEFT) & 1u);
-        double ty = (double)((stick[p] >> OSI_ACT_FORWARD) & 1u) - (double)((stick[p] >> OSI_ACT_BACK) & 1u);
-        if (tx != 0 && ty != 0) { tx *= 0.7071; ty *= 0.7071; }
-        const double twist = (double)((_held[p] >> OSI_ACT_TWIST_CW) & 1u) -
-                             (double)((_held[p] >> OSI_ACT_TWIST_CCW) & 1u);
-        const double axis = (double)((_held[p] >> OSI_ACT_PULL) & 1u) -
-                            (double)((_held[p] >> OSI_ACT_PUSH) & 1u);
-        OsiKnob k = _knob[p];
-        k.tx = ease(k.tx, tx);
-        k.ty = ease(k.ty, ty);
-        k.twist = ease(k.twist, twist);
-        k.axis = ease(k.axis, axis);
-        if (k.tx != _knob[p].tx || k.ty != _knob[p].ty || k.twist != _knob[p].twist ||
-            k.axis != _knob[p].axis) {
-            _knob[p] = k;
+    for (int p = 0; p < OSI_PLAYERS; p++) {
+        if (dirs[p] != _dirs[p]) {
+            _dirs[p] = dirs[p];
             dirty = YES;
         }
     }
@@ -399,438 +296,287 @@ static double ease(double cur, double target)
 
 /* ---- drawing -------------------------------------------------------------------------- */
 
-- (NSString *)legendFor:(const osi_control *)c
-{
-    if (!(self.mapping || self.showKeys) || c->target < 0) return nil;
-    return [self.owner legendForTarget:c->target];
-}
-
 - (BOOL)selected:(const osi_control *)c
 {
     return self.mapping && c->target >= 0 && c->target == self.mapTarget;
 }
 
-/* A console button: the cap with its number, the bound key under the number
- * in Map mode, and its legend below the cap. RESET carries its name below in
- * the accent. */
-- (void)drawButton:(const osi_control *)c lit:(BOOL)lit
+/* A key: the black cap with a lighter top face, its label low and centred, the
+ * shifted legend (or in Map mode the bound key) small above it. Held or picked
+ * in the accent; SHIFT LOCK pressed in, with its lamp. */
+- (void)drawKey:(const osi_control *)c lit:(BOOL)lit
 {
     NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
     const NSRect cap = [self rectOf:c];
-    const NSRect r = NSInsetRect(cap, 0.5, 0.5);
-    const BOOL on = lit || [self selected:c];
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:5 yRadius:5];
-    [(on ? accent : rgb(0x4a4a4f)) setFill];
+    const BOOL latch = c->kind == OSI_CTL_LATCH;
+    const BOOL picked = [self selected:c];
+    const BOOL on = (lit && !latch) || picked;
+    const BOOL down = latch && lit;
+    NSRect r = NSInsetRect(cap, 0.5, 0.5);
+    if (down) r = NSOffsetRect(r, 0, 1.5);
+    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:r xRadius:4.5 yRadius:4.5];
+    [(on ? accent : rgb(OSI_SKIN_KEY_RGB)) setFill];
     [path fill];
-    [(on ? [NSColor whiteColor] : rgb(0x1f1f22)) setStroke];
+    if (!on) {
+        /* the top face: a lighter plate inside the cap (flatter when pressed) */
+        const NSRect face = NSInsetRect(r, 2.5, 2.5);
+        NSBezierPath *fp = [NSBezierPath bezierPathWithRoundedRect:face xRadius:3.5 yRadius:3.5];
+        [mix(OSI_SKIN_KEY_RGB, 0xFFFFFF, down ? 0.04 : 0.11) setFill];
+        [fp fill];
+    }
+    [(on ? [NSColor whiteColor] : mix(OSI_SKIN_KEY_RGB, 0x000000, 0.4)) setStroke];
     path.lineWidth = on ? 2 : 1;
     [path stroke];
 
-    NSColor *ink = on ? rgb(0x1a1408) : [NSColor whiteColor];
-    NSString *key = [self legendFor:c];
+    NSColor *ink = on ? rgb(0x1a1408) : rgb(OSI_SKIN_LEGEND_RGB);
+    NSString *label = c->label ? nsstr(c->label) : @"";
+    const BOOL showBinding = (self.mapping || self.showKeys) && c->target >= 0;
+    NSString *legend = showBinding ? [self.owner legendForTarget:c->target]
+                                   : (c->legend ? nsstr(c->legend) : nil);
     const NSRect inner = NSInsetRect(cap, 3, 2);
-    const CGFloat top = key.length ? floor(inner.size.height * 0.58) : inner.size.height;
-    if (c->kind == OSI_CTL_BUTTON)
-        drawFitted(nsstr(c->label), NSMakeRect(inner.origin.x, inner.origin.y, inner.size.width, top),
-                   15, YES, ink);
-    if (key.length)
-        drawFitted(key, NSMakeRect(inner.origin.x, inner.origin.y + (c->kind == OSI_CTL_BUTTON ? top : 0),
-                                   inner.size.width,
-                                   inner.size.height - (c->kind == OSI_CTL_BUTTON ? top : 0)),
-                   8, NO, on ? rgb(0x1a1408) : rgb(0xd8d8dc));
-
-    const NSRect below = NSMakeRect(cap.origin.x - 10, NSMaxY(cap) + 3, cap.size.width + 20, 16);
-    if (c->kind == OSI_CTL_RESET)
-        drawFitted(nsstr(c->label), below, 11, YES, accent);
-    else if (c->legend)
-        drawFitted(nsstr(c->legend), below, 10, NO, rgb(0xcfcfd2));
-}
-
-/* One of the eight wedges round the knob. */
-- (void)drawWedge:(const osi_control *)c centre:(NSPoint)ctr radius:(CGFloat)R lit:(BOOL)lit
-{
-    NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
-    const BOOL on = lit || [self selected:c];
-    const double ang = wedgeAngle(c->act_mask);
-    NSBezierPath *w = ringSector(ctr, R * 0.5 + 1.5, R - 1.5, ang, 20.5);
-    [(on ? accent : rgb(0x3a3a40)) setFill];
-    [w fill];
-    [(on ? [NSColor whiteColor] : rgb(0x1c1c1f)) setStroke];
-    w.lineWidth = on ? 2 : 1;
-    [w stroke];
-    NSString *key = [self legendFor:c];
-    if (key.length) {
-        const double a = ang * M_PI / 180.0;
-        const CGFloat rm = R * 0.75;
-        drawFitted(key, NSMakeRect(ctr.x + rm * cos(a) - 16, ctr.y - rm * sin(a) - 6, 32, 12),
-                   8, NO, on ? rgb(0x1a1408) : rgb(0xd8d8dc));
+    BOOL multi = NO;
+    if ([label rangeOfString:@" "].location != NSNotFound) {
+        label = [label stringByReplacingOccurrencesOfString:@" " withString:@"\n"];
+        multi = YES;
     }
-}
-
-/* A twist arrow: a circular arrow, counter-clockwise or clockwise. */
-- (void)drawTwist:(const osi_control *)c lit:(BOOL)lit
-{
-    NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
-    const NSRect r = NSInsetRect([self rectOf:c], 1, 1);
-    const BOOL on = lit || [self selected:c];
-    NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:r xRadius:8 yRadius:8];
-    [(on ? accent : rgb(0x3a3a40)) setFill];
-    [bg fill];
-    [(on ? [NSColor whiteColor] : rgb(0x1c1c1f)) setStroke];
-    bg.lineWidth = on ? 2 : 1;
-    [bg stroke];
-    const BOOL ccw = c->act_mask == (1u << OSI_ACT_TWIST_CCW);
-    NSString *key = [self legendFor:c];
-    const CGFloat keyH = key.length ? 12 : 0;
-    const NSPoint mid = NSMakePoint(NSMidX(r), NSMidY(r) - keyH / 2);
-    const CGFloat rad = MIN(r.size.width * 0.5 - 6, 12.0);
-    NSColor *ink = on ? rgb(0x1a1408) : rgb(0xe8e8ec);
-    if (ccw) strokeArcArrow(mid, rad, 50, 320, ink);
-    else     strokeArcArrow(mid, rad, 130, -140, ink);
-    if (key.length)
-        drawFitted(key, NSMakeRect(r.origin.x, NSMaxY(r) - 14, r.size.width, 12), 8, NO, ink);
-}
-
-/* PULL above the handle, PUSH below it: a triangle and the word. */
-- (void)drawAxis:(const osi_control *)c lit:(BOOL)lit
-{
-    NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
-    const NSRect r = NSInsetRect([self rectOf:c], 1, 1);
-    const BOOL on = lit || [self selected:c];
-    NSBezierPath *bg = [NSBezierPath bezierPathWithRoundedRect:r xRadius:8 yRadius:8];
-    [(on ? accent : rgb(0x3a3a40)) setFill];
-    [bg fill];
-    [(on ? [NSColor whiteColor] : rgb(0x1c1c1f)) setStroke];
-    bg.lineWidth = on ? 2 : 1;
-    [bg stroke];
-    NSColor *ink = on ? rgb(0x1a1408) : rgb(0xe8e8ec);
-    const BOOL pull = c->act_mask == (1u << OSI_ACT_PULL);
-    const CGFloat mx = NSMidX(r);
-    NSString *key = [self legendFor:c];
-    const CGFloat keyH = key.length ? 10 : 0;
-    NSBezierPath *tri = [NSBezierPath bezierPath];
-    if (pull) {
-        const CGFloat y0 = r.origin.y + 4;
-        [tri moveToPoint:NSMakePoint(mx, y0)];
-        [tri lineToPoint:NSMakePoint(mx - 8, y0 + 11)];
-        [tri lineToPoint:NSMakePoint(mx + 8, y0 + 11)];
-        drawFitted(nsstr(c->label), NSMakeRect(r.origin.x, y0 + 13, r.size.width, 13), 10, YES, ink);
-        if (key.length)
-            drawFitted(key, NSMakeRect(r.origin.x, y0 + 26, r.size.width, keyH), 8, NO, ink);
+    if (latch) {
+        /* the lamp: lit while latched */
+        const CGFloat d = 5.0;
+        const NSRect lamp = NSMakeRect(NSMaxX(r) - d - 5, r.origin.y + 5, d, d);
+        [(lit ? rgb(0xFF4B36) : rgb(0x3b1a17)) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:lamp] fill];
+    }
+    if (legend.length && !multi) {
+        /* shifted legend above, label below */
+        const CGFloat top = floor(inner.size.height * 0.40);
+        drawFitted(legend, NSMakeRect(inner.origin.x, inner.origin.y, inner.size.width, top), 9,
+                   NSFontWeightRegular, on ? rgb(0x1a1408) : mix(OSI_SKIN_LEGEND_RGB, OSI_SKIN_KEY_RGB, 0.25), 0);
+        drawFitted(label, NSMakeRect(inner.origin.x, inner.origin.y + top, inner.size.width,
+                                     inner.size.height - top), 14, NSFontWeightSemibold, ink, 0);
     } else {
-        const CGFloat y1 = NSMaxY(r) - 4;
-        [tri moveToPoint:NSMakePoint(mx, y1)];
-        [tri lineToPoint:NSMakePoint(mx - 8, y1 - 11)];
-        [tri lineToPoint:NSMakePoint(mx + 8, y1 - 11)];
-        drawFitted(nsstr(c->label), NSMakeRect(r.origin.x, y1 - 24, r.size.width, 13), 10, YES, ink);
-        if (key.length)
-            drawFitted(key, NSMakeRect(r.origin.x, y1 - 24 - keyH, r.size.width, keyH), 8, NO, ink);
+        NSRect lr = inner;
+        if (legend.length && multi) {
+            /* a two-line label has no room over it: the legend rides on the top edge */
+            drawFitted(legend, NSMakeRect(inner.origin.x, inner.origin.y - 1, inner.size.width, 10), 8,
+                       NSFontWeightRegular, ink, 0);
+            lr.origin.y += 8;
+            lr.size.height -= 8;
+        }
+        drawFitted(label, lr, multi ? 8.5 : 14, multi ? NSFontWeightSemibold : NSFontWeightSemibold,
+                   ink, multi ? 0.3 : 0);
     }
-    [tri closePath];
-    [ink setFill];
-    [tri fill];
 }
 
-/* The handle from the side: the housing, the shaft and the knob's cap, which
- * rises with a pull and sinks with a push. */
-- (void)drawSide:(const osi_control *)c
+- (void)drawStick:(const osi_control *)c
+{
+    const NSRect r = [self rectOf:c];
+    const CGFloat cx = NSMidX(r), cy = NSMidY(r), rad = r.size.width / 2;
+    [rgb(0x2b2b30) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:r] fill];
+    [rgb(0x131316) setStroke];
+    NSBezierPath *rim = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 0.5, 0.5)];
+    rim.lineWidth = 2;
+    [rim stroke];
+    /* the dished top and the stick's knob, leaning the way it is held */
+    [rgb(0x232327) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, rad * 0.22, rad * 0.22)] fill];
+    const unsigned d = (c->port >= 0 && c->port < OSI_PLAYERS) ? _dirs[c->port] : 0;
+    const double dx = (double)((d >> OSI_JOY_RIGHT) & 1u) - (double)((d >> OSI_JOY_LEFT) & 1u);
+    const double dy = (double)((d >> OSI_JOY_DOWN) & 1u) - (double)((d >> OSI_JOY_UP) & 1u);
+    const double k = (dx != 0 && dy != 0) ? 0.7071 : 1.0;
+    const CGFloat kr = rad * 0.26;
+    const NSRect knob = NSMakeRect(cx + dx * k * rad * 0.24 - kr, cy + dy * k * rad * 0.24 - kr, 2 * kr, 2 * kr);
+    [rgb(0x4a4a50) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:knob] fill];
+    [rgb(0x68686f) setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(knob, kr * 0.45, kr * 0.45)] fill];
+}
+
+- (void)drawArrow:(const osi_control *)c lit:(BOOL)lit
 {
     NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
     const NSRect r = [self rectOf:c];
-    const int port = c->port >= 0 && c->port < 2 ? c->port : 0;
-    const double axis = _knob[port].axis;
-    const CGFloat mx = NSMidX(r);
-
-    NSBezierPath *shaft = [NSBezierPath bezierPathWithRoundedRect:
-        NSMakeRect(mx - 5, r.origin.y + 3, 10, r.size.height - 6) xRadius:3 yRadius:3];
-    [rgb(0x55555a) setFill];
-    [shaft fill];
-    NSBezierPath *housing = [NSBezierPath bezierPathWithRoundedRect:
-        NSMakeRect(mx - 20, NSMaxY(r) - 9, 40, 9) xRadius:3 yRadius:3];
-    [rgb(0x1f1f22) setFill];
-    [housing fill];
-
-    const CGFloat topY = r.origin.y + 2;
-    const CGFloat pushY = NSMaxY(r) - 22;
-    const CGFloat neutral = topY + (pushY - topY) * 0.45;
-    const CGFloat ky = axis > 0 ? neutral - (CGFloat)axis * (neutral - topY)
-                                : neutral - (CGFloat)axis * (pushY - neutral);
-    NSBezierPath *cap = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(mx - 20, ky, 40, 12)
-                                                        xRadius:5 yRadius:5];
-    [rgb(0x3b3b40) setFill];
-    [cap fill];
-    [(fabs(axis) > 0.5 ? accent : rgb(0x8a8a90)) setStroke];
-    cap.lineWidth = fabs(axis) > 0.5 ? 2.5 : 1.5;
-    [cap stroke];
+    const BOOL on = lit || [self selected:c];
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 0.5, 0.5) xRadius:5 yRadius:5];
+    [(on ? accent : rgb(0x3a3a40)) setFill];
+    [p fill];
+    [(on ? [NSColor whiteColor] : rgb(0x15151a)) setStroke];
+    p.lineWidth = on ? 2 : 1;
+    [p stroke];
+    [(on ? rgb(0x1a1408) : rgb(0xe6e6ea)) setFill];
+    [arrowPath(r, c->act_mask) fill];
+    if (self.mapping || self.showKeys) {
+        NSString *key = [self.owner legendForTarget:c->target];
+        if (key.length)
+            drawFitted(key, NSMakeRect(r.origin.x - 8, NSMaxY(r) + 1, r.size.width + 16, 11), 8,
+                       NSFontWeightRegular, [NSColor secondaryLabelColor], 0);
+    }
 }
 
-/* The disc: its dish, with the ring the wedges sit on; the knob goes over
- * the wedges (drawKnob). */
-- (void)drawDish:(const osi_control *)c
-{
-    const NSRect r = [self rectOf:c];
-    NSBezierPath *dish = [NSBezierPath bezierPathWithOvalInRect:r];
-    [rgb(0x1c1c1f) setFill];
-    [dish fill];
-    [rgb(0x3e3e44) setStroke];
-    dish.lineWidth = 1;
-    [dish stroke];
-}
-
-/* The knob from above: shifted toward the held direction, turned by the
- * twist (a mark on its rim), smaller pushed and bigger pulled. */
-- (void)drawKnob:(const osi_control *)c
+- (void)drawFire:(const osi_control *)c lit:(BOOL)lit
 {
     NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
     const NSRect r = [self rectOf:c];
-    const int port = c->port >= 0 && c->port < 2 ? c->port : 0;
-    const OsiKnob k = _knob[port];
-    const CGFloat ctrX = NSMidX(r), ctrY = NSMidY(r);
-    const CGFloat r0 = r.size.width / 4;
-    const CGFloat kr = r0 * 0.9 * (CGFloat)(1.0 + 0.18 * k.axis);
-    const NSPoint kc = NSMakePoint(ctrX + (CGFloat)k.tx * r0 * 0.5, ctrY - (CGFloat)k.ty * r0 * 0.5);
+    const BOOL on = lit || [self selected:c];
+    NSBezierPath *outer = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 0.5, 0.5)];
+    [rgb(0x4a0e12) setFill];
+    [outer fill];
+    NSBezierPath *face = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, 3, 3)];
+    [(on ? accent : rgb(0xC4262E)) setFill];
+    [face fill];
+    if (!on) {
+        [rgb(0xE5545A) setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(r.origin.x + r.size.width * 0.28,
+                                                           r.origin.y + r.size.height * 0.2,
+                                                           r.size.width * 0.3, r.size.height * 0.2)] fill];
+    }
+    [(on ? [NSColor whiteColor] : rgb(0x15151a)) setStroke];
+    outer.lineWidth = on ? 2 : 1;
+    [outer stroke];
+    NSString *text = (self.mapping || self.showKeys) ? [self.owner legendForTarget:c->target] : nil;
+    if (!text.length) text = @"FIRE";
+    drawFitted(text, NSInsetRect(r, 6, r.size.height * 0.3), 9, NSFontWeightBold,
+               on ? rgb(0x1a1408) : [NSColor whiteColor], 0.5);
+}
 
-    NSBezierPath *body = [NSBezierPath bezierPathWithOvalInRect:
-        NSMakeRect(kc.x - kr, kc.y - kr, 2 * kr, 2 * kr)];
-    const BOOL active = fabs(k.axis) > 0.5;
-    [rgb(0x3b3b40) setFill];
-    [body fill];
-    [(active ? accent : rgb(0x8a8a90)) setStroke];
-    body.lineWidth = active ? 2.5 : 1.5;
-    [body stroke];
-    NSBezierPath *grip = [NSBezierPath bezierPathWithOvalInRect:
-        NSMakeRect(kc.x - kr * 0.55, kc.y - kr * 0.55, kr * 1.1, kr * 1.1)];
-    [rgb(0x55555a) setStroke];
-    grip.lineWidth = 1;
-    [grip stroke];
-
-    /* the mark on the rim: straight up at rest, turned up to 25 degrees */
-    const double a = (90.0 - 25.0 * k.twist) * M_PI / 180.0;
-    NSBezierPath *mark = [NSBezierPath bezierPath];
-    [mark moveToPoint:NSMakePoint(kc.x + kr * 0.4 * cos(a), kc.y - kr * 0.4 * sin(a))];
-    [mark lineToPoint:NSMakePoint(kc.x + kr * 0.88 * cos(a), kc.y - kr * 0.88 * sin(a))];
-    mark.lineWidth = 3;
-    mark.lineCapStyle = NSLineCapStyleRound;
-    [(fabs(k.twist) > 0.5 ? accent : rgb(0xe8e8ec)) setStroke];
-    [mark stroke];
+- (void)drawPlate:(const osi_control *)c
+{
+    const NSRect r = [self rectOf:c];
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:3 yRadius:3];
+    NSGradient *g = [[NSGradient alloc] initWithStartingColor:mix(OSI_SKIN_PLATE_RGB, 0xFFFFFF, 0.28)
+                                                  endingColor:mix(OSI_SKIN_PLATE_RGB, 0x000000, 0.18)];
+    [g drawInBezierPath:p angle:90];
+    [mix(OSI_SKIN_PLATE_RGB, 0x000000, 0.45) setStroke];
+    p.lineWidth = 1;
+    [p stroke];
+    drawFitted(nsstr(c->label), NSInsetRect(r, 14, 4), 24, NSFontWeightHeavy, rgb(OSI_SKIN_PLATE_TEXT), 2.0);
 }
 
 - (void)drawRect:(NSRect)dirty
 {
     (void)dirty;
-    const NSRect b = [self bounds];
-    NSColor *accent = rgb(OSISESSION_ACCENT_RGB);
-
-    /* the charcoal case with its walnut strip and nameplate */
-    [rgb(0x302F2F) setFill];
-    NSRectFill(b);
-    [rgb(0x47332A) setFill];
-    NSRectFill(NSMakeRect(0, 0, b.size.width, WOOD_H));
-    [rgb(0x36271F) setFill];
-    for (CGFloat y = 3; y < WOOD_H; y += 4) NSRectFill(NSMakeRect(0, y, b.size.width, 1));
-    [rgb(0x1f1f22) setFill];
-    NSRectFill(NSMakeRect(0, WOOD_H, b.size.width, 1));
-    NSDictionary *nameplate = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:12],
-                                 NSForegroundColorAttributeName: rgb(0xcfcfd2) };
-    [self.title drawAtPoint:NSMakePoint(MARGIN, WOOD_H + 5) withAttributes:nameplate];
-
-    /* the plate under the console's buttons and legends */
-    CGFloat px0 = 1e9, px1 = -1e9, py0 = 1e9, py1 = -1e9;
+    /* the window's own colour behind (the captions sit on it) */
+    [[NSColor windowBackgroundColor] setFill];
+    NSRectFill([self bounds]);
     for (int i = 0; i < _n; i++) {
         const osi_control *c = &_ctl[i];
-        if (c->port >= 0 || (c->kind != OSI_CTL_BUTTON && c->kind != OSI_CTL_RESET)) continue;
-        const NSRect r = [self rectOf:c];
-        px0 = MIN(px0, r.origin.x - 10);
-        px1 = MAX(px1, NSMaxX(r) + 10);
-        py0 = MIN(py0, r.origin.y - 6);
-        py1 = MAX(py1, NSMaxY(r) + 22);
-    }
-    if (px1 > px0) {
-        NSBezierPath *plate = [NSBezierPath bezierPathWithRoundedRect:
-            NSMakeRect(px0, py0, px1 - px0, py1 - py0) xRadius:8 yRadius:8];
-        [rgb(0x161618) setFill];
-        [plate fill];
-    }
-
-    /* each hand controller's body and its name */
-    for (int i = 0; i < _n; i++) {
-        const osi_control *c = &_ctl[i];
-        if (c->kind != OSI_CTL_CAPTION || c->port < 0) continue;
-        const NSRect cr = [self rectOf:c];
-        const NSRect body = NSMakeRect(cr.origin.x - 4, cr.origin.y - 5, cr.size.width + 8,
-                                       HEADER_H + _lh * UNIT + 5 - cr.origin.y + 6);
-        NSBezierPath *base = [NSBezierPath bezierPathWithRoundedRect:body xRadius:10 yRadius:10];
-        [rgb(0x232326) setFill];
-        [base fill];
-        [rgb(0x3e3e44) setStroke];
-        base.lineWidth = 1;
-        [base stroke];
-        [nsstr(c->label) drawAtPoint:NSMakePoint(cr.origin.x + 6, cr.origin.y + 2)
-                      withAttributes:@{ NSFontAttributeName: [NSFont boldSystemFontOfSize:11],
-                                        NSForegroundColorAttributeName: rgb(0xa8a8ad) }];
-    }
-
-    /* the parts, the knobs last (they ride over the wedges) */
-    for (int i = 0; i < _n; i++) {
-        const osi_control *c = &_ctl[i];
+        const BOOL lit = _lit[i];
         switch (c->kind) {
-        case OSI_CTL_BUTTON:
-        case OSI_CTL_RESET:
-            [self drawButton:c lit:_lit[i]];
-            break;
-        case OSI_CTL_STICK:
-            [self drawDish:c];
-            break;
-        case OSI_CTL_DIRECTION: {
-            NSPoint ctr;
-            CGFloat R;
-            if ([self stickOfPort:c->port centre:&ctr radius:&R])
-                [self drawWedge:c centre:ctr radius:R lit:_lit[i]];
+        case OSI_CTL_DECK: {
+            const NSRect r = [self rectOf:c];
+            NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:10 yRadius:10];
+            [rgb(OSI_SKIN_DECK_RGB) setFill];
+            [p fill];
+            [rgb(OSI_SKIN_DECK_DARK) setStroke];
+            p.lineWidth = 4;
+            [[NSGraphicsContext currentContext] saveGraphicsState];
+            [p addClip];
+            [p stroke];
+            [[NSGraphicsContext currentContext] restoreGraphicsState];
             break;
         }
-        case OSI_CTL_TWIST:
-            [self drawTwist:c lit:_lit[i]];
+        case OSI_CTL_PLATE:
+            [self drawPlate:c];
             break;
-        case OSI_CTL_AXIS:
-            [self drawAxis:c lit:_lit[i]];
+        case OSI_CTL_KEY:
+        case OSI_CTL_LATCH:
+        case OSI_CTL_BREAK:
+            [self drawKey:c lit:lit];
             break;
-        case OSI_CTL_SIDE:
-            [self drawSide:c];
+        case OSI_CTL_STICK:
+            [self drawStick:c];
             break;
+        case OSI_CTL_JOY_DIR:
+            [self drawArrow:c lit:lit];
+            break;
+        case OSI_CTL_JOY_FIRE:
+            [self drawFire:c lit:lit];
+            break;
+        case OSI_CTL_CAPTION: {
+            const NSRect r = [self rectOf:c];
+            NSDictionary *attrs = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:12],
+                                     NSForegroundColorAttributeName: [NSColor labelColor] };
+            [nsstr(c->label) drawAtPoint:NSMakePoint(r.origin.x + 2, r.origin.y + 2) withAttributes:attrs];
+            break;
+        }
         default:
             break;
         }
     }
-    for (int i = 0; i < _n; i++)
-        if (_ctl[i].kind == OSI_CTL_STICK) [self drawKnob:&_ctl[i]];
-
-    /* Map mode: the picked control is called out */
-    if (self.mapping && self.mapTarget >= 0) {
-        for (int i = 0; i < _n; i++) {
-            const osi_control *c = &_ctl[i];
-            if (c->target != self.mapTarget || c->kind == OSI_CTL_DIRECTION) continue;
-            NSBezierPath *ring = [NSBezierPath bezierPathWithRect:NSInsetRect([self rectOf:c], -2, -2)];
-            ring.lineWidth = 2;
-            [accent setStroke];
-            [ring stroke];
-        }
-    }
 }
 
-/* ---- the mouse ---------------------------------------------------------------------- */
+/* ---- the mouse ------------------------------------------------------------------------- */
 
-- (void)setPointerMask:(unsigned)mask
+/* The part under a point (view points), or -1. */
+- (int)partAt:(NSPoint)p
 {
-    if (_downPort < 0) return;
+    if (!_ctl) return -1;
+    return osisession_controls_hit(_machine, (float)((p.x - MARGIN) / UNIT), (float)((p.y - MARGIN) / UNIT));
+}
+
+- (void)setStickMask:(unsigned)mask
+{
+    if (mask == _downMask) return;
     _downMask = mask;
-    osisession_pointer_set(_session, _downPort, mask);
+    osisession_pointer_joy(_session, _downPort, mask);
 }
 
 - (void)letGo
 {
-    for (int p = 0; p < 2; p++) osisession_pointer_set(_session, p, 0);
-    if (_downTarget >= 0) osisession_press(_session, _downTarget, 0);
-    _downIdx = -1;
-    _downPort = -1;
+    if (_downTarget >= 0) osisession_pointer_press(_session, _downTarget, 0);
+    if (_downPort >= 0) osisession_pointer_joy(_session, _downPort, 0);
     _downTarget = -1;
+    _downPort = -1;
     _downMask = 0;
-    _stickDrag = NO;
-    _fromCap = NO;
-    _moved = NO;
-    _wheel = 0;
-}
-
-- (void)pressAt:(NSPoint)p pull:(BOOL)pull
-{
-    if (_downIdx >= 0) return;
-    const int idx = osisession_controls_hit(_machine, (float)((p.x - MARGIN) / UNIT),
-                                            (float)((p.y - HEADER_H) / UNIT));
-    if (idx < 0 || idx >= _n) return;
-    const osi_control *c = &_ctl[idx];
-
-    if (self.mapping) {
-        /* Map: a part with a target of its own is picked; a diagonal drives
-         * two contacts and the cap none */
-        switch (c->kind) {
-        case OSI_CTL_BUTTON: case OSI_CTL_RESET: case OSI_CTL_DIRECTION:
-        case OSI_CTL_TWIST: case OSI_CTL_AXIS:
-            if (c->target >= 0) [self.owner mapPick:c->target];
-            break;
-        default: break;
-        }
-        return;
-    }
-
-    switch (c->kind) {
-    case OSI_CTL_BUTTON:
-    case OSI_CTL_RESET:
-        _downIdx = idx;
-        _downTarget = c->target;
-        osisession_press(_session, c->target, 1);
-        break;
-    case OSI_CTL_TWIST:
-    case OSI_CTL_AXIS:
-        _downIdx = idx;
-        _downPort = c->port;
-        [self setPointerMask:c->act_mask];
-        break;
-    case OSI_CTL_DIRECTION:
-        _downIdx = idx;
-        _downPort = c->port;
-        _stickDrag = YES;
-        _fromCap = NO;
-        [self setPointerMask:c->act_mask];
-        break;
-    case OSI_CTL_STICK:
-        /* the cap: pushed, or pulled with a right or Control press; dragging
-         * out of it tilts instead */
-        _downIdx = idx;
-        _downPort = c->port;
-        _stickDrag = YES;
-        _fromCap = YES;
-        _moved = NO;
-        _downPt = p;
-        _axisBit = 1u << (pull ? OSI_ACT_PULL : OSI_ACT_PUSH);
-        [self setPointerMask:_axisBit];
-        break;
-    default:
-        break;
-    }
-    [self poll];
+    _downIdx = -1;
 }
 
 - (void)mouseDown:(NSEvent *)e
 {
+    [self letGo];
     const NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    [self pressAt:p pull:([e modifierFlags] & NSEventModifierFlagControl) != 0];
-}
-
-- (void)rightMouseDown:(NSEvent *)e
-{
-    const NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    [self pressAt:p pull:YES];
+    const int idx = [self partAt:p];
+    if (idx < 0 || idx >= _n) return;
+    const osi_control *c = &_ctl[idx];
+    switch (c->kind) {
+    case OSI_CTL_KEY:
+    case OSI_CTL_LATCH:
+    case OSI_CTL_BREAK:
+    case OSI_CTL_JOY_DIR:
+    case OSI_CTL_JOY_FIRE:
+        if (c->target < 0) return;
+        if (self.mapping) {
+            [self.owner mapPick:c->target];
+            return;
+        }
+        _downIdx = idx;
+        _downTarget = c->target;
+        osisession_pointer_press(_session, c->target, 1);
+        break;
+    case OSI_CTL_STICK:
+        if (self.mapping || c->port < 0) return;
+        _downIdx = idx;
+        _downPort = c->port;
+        [self dragTo:p];
+        break;
+    default:
+        return;
+    }
+    [self poll];
 }
 
 - (void)dragTo:(NSPoint)p
 {
     if (_downIdx < 0) return;
-    if (_stickDrag) {
+    if (_downPort >= 0) {
         NSPoint ctr;
         CGFloat R;
         if (![self stickOfPort:_downPort centre:&ctr radius:&R]) return;
-        unsigned m = osisession_stick_from_vector((float)(p.x - ctr.x), (float)(p.y - ctr.y), (float)R);
-        if (_fromCap) {
-            if (!_moved && hypot(p.x - _downPt.x, p.y - _downPt.y) < 4.0) m = _axisBit;
-            else _moved = YES;
-            if (m == 0) m = _axisBit;
-        }
-        if (m != _downMask) {
-            [self setPointerMask:m];
-            [self poll];
-        }
+        [self setStickMask:osisession_stick_from_vector((float)(p.x - ctr.x), (float)(p.y - ctr.y), (float)R)];
+        [self poll];
         return;
     }
-    /* a button, a twist or an axis arrow: dragging off lets go */
+    /* a key or button: dragging off it lets go */
     if (!NSPointInRect(p, [self rectOf:&_ctl[_downIdx]])) {
         [self letGo];
         [self poll];
@@ -842,49 +588,12 @@ static double ease(double cur, double target)
     [self dragTo:[self convertPoint:[e locationInWindow] fromView:nil]];
 }
 
-- (void)rightMouseDragged:(NSEvent *)e
-{
-    [self dragTo:[self convertPoint:[e locationInWindow] fromView:nil]];
-}
-
-- (void)endPress:(NSEvent *)e
+- (void)mouseUp:(NSEvent *)e
 {
     (void)e;
     if (_downIdx < 0) return;
     [self letGo];
     [self poll];
-}
-
-- (void)mouseUp:(NSEvent *)e { [self endPress:e]; }
-- (void)rightMouseUp:(NSEvent *)e { [self endPress:e]; }
-
-/* The wheel and the trackpad twist the controller under the pointer: scrolling
- * down (or right) turns it clockwise, up (or left) counter-clockwise. A wheel
- * click is one notch; a trackpad's points are collected into notches. */
-- (void)scrollWheel:(NSEvent *)e
-{
-    if (self.mapping) return;
-    const NSPoint p = [self convertPoint:[e locationInWindow] fromView:nil];
-    const int port = [self controllerAt:p];
-    if (port < 0) {
-        [super scrollWheel:e];
-        return;
-    }
-    /* a fling's momentum is not more turns */
-    if ([e momentumPhase] != NSEventPhaseNone) return;
-    if ([e phase] == NSEventPhaseBegan) _wheel = 0;
-    CGFloat amount = (CGFloat)(-[e scrollingDeltaY] + [e scrollingDeltaX]);
-    if (![e hasPreciseScrollingDeltas]) amount *= NOTCH_PT;
-    if ((_wheel > 0 && amount < 0) || (_wheel < 0 && amount > 0)) _wheel = 0;
-    _wheel += amount;
-    int pulses = 0;
-    while (fabs(_wheel) >= NOTCH_PT && pulses < MAX_NOTCHES) {
-        const int dir = _wheel > 0 ? 1 : -1;
-        osisession_twist_pulse(_session, port, dir);
-        _wheel -= dir * NOTCH_PT;
-        pulses++;
-    }
-    if (pulses == MAX_NOTCHES) _wheel = 0;
 }
 @end
 
@@ -892,8 +601,7 @@ static double ease(double cur, double target)
 - (void)keyDown:(NSEvent *)e { [self.owner panelKeyDown:e]; }
 - (void)keyUp:(NSEvent *)e { [self.owner panelKeyUp:e]; }
 - (void)flagsChanged:(NSEvent *)e { [self.owner panelFlagsChanged:e]; }
-/* Escape is the console's Reset to CONFIG (or cancels a Map pick), not "close
- * the panel". */
+/* Escape is a C1P key (or cancels a Map pick), not "close the panel". */
 - (void)cancelOperation:(id)sender { (void)sender; }
 @end
 
@@ -916,7 +624,8 @@ static double ease(double cur, double target)
     NSButton *_defaultsButton;
     NSButton *_showKeysBox;
     NSTextField *_pickLabel;
-    NSPopUpButton *_pickPopup;              /* every target, for Map */
+    NSPopUpButton *_pickPopup;              /* every valid target, for Map */
+    NSMutableArray<NSNumber *> *_pickTargets;   /* the target of each popup item */
     NSButton *_helpButton;
     NSTextField *_hint;
     NSTimer *_timer;
@@ -990,7 +699,7 @@ static double ease(double cur, double target)
         [_content addSubview:_padEff[i]];
         /* -1 = automatic (connection order), 0 and 1 = that player */
         _padAssign[i] = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-        [_padAssign[i] addItemsWithTitles:@[@"Automatic", @"Player 1", @"Player 2"]];
+        [_padAssign[i] addItemsWithTitles:@[@"Automatic", @"Joystick 1", @"Joystick 2"]];
         _padAssign[i].tag = i;
         _padAssign[i].target = self;
         _padAssign[i].action = @selector(padAssignChanged:);
@@ -1011,8 +720,12 @@ static double ease(double cur, double target)
     _pickLabel = [NSTextField labelWithString:@"Control"];
     [_content addSubview:_pickLabel];
     _pickPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
-    for (int t = 0; t < OSI_TARGET_COUNT; t++)
+    _pickTargets = [NSMutableArray array];
+    for (int t = 0; t < OSI_TARGET_COUNT; t++) {
+        if (!osi_target_valid(t)) continue;
+        [_pickTargets addObject:@(t)];
         [[_pickPopup menu] addItemWithTitle:nsstr(osi_target_name(t)) action:nil keyEquivalent:@""];
+    }
     _pickPopup.target = self;
     _pickPopup.action = @selector(pickChanged:);
     [_pickPopup setRefusesFirstResponder:YES];
@@ -1047,8 +760,8 @@ static double ease(double cur, double target)
 
 - (int)machineNow
 {
-    const int m = osisession_get_int(_session, "machine", OSI_MACHINE_OSI);
-    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_OSI;
+    const int m = osisession_get_int(_session, "machine", OSI_MACHINE_C1P_SERIES2);
+    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_C1P_SERIES2;
 }
 
 /* A new content size with the top-left corner where it was. */
@@ -1100,7 +813,6 @@ static double ease(double cur, double target)
     [self letGo];
     _builtMachine = [self machineNow];
     [_console configureForMachine:_builtMachine];
-    _console.title = nsstr(osi_machine_name(_builtMachine));
     [self relayout];
     [self refreshLabels];
 }
@@ -1151,13 +863,16 @@ static double ease(double cur, double target)
         osisession_gamepad_capture_cancel(_session);
         _hint.stringValue = state == -1
             ? @"Click a control, or choose one from the list, to remap it."
-            : @"Drag the knob (eight ways), click it to push, right-click or Control-click to pull, scroll to "
-              @"twist. Click and hold the buttons and arrows.";
+            : @"Click and hold keys, arrows and fire; drag a stick's base for the joystick. Held keys and "
+              @"gamepad buttons light up.";
     }
     [_mapButton setTitle:(state == -2 ? @"Map" : @"Done")];
     _mapButton.bezelColor = state == -2 ? nil : rgb(OSISESSION_ACCENT_RGB);
     _pickPopup.enabled = state != -2;
-    if (state >= 0 && state < [_pickPopup numberOfItems]) [_pickPopup selectItemAtIndex:state];
+    if (state >= 0) {
+        const NSUInteger at = [_pickTargets indexOfObject:@(state)];
+        if (at != NSNotFound) [_pickPopup selectItemAtIndex:(NSInteger)at];
+    }
     [self refreshLabels];
 }
 
@@ -1171,7 +886,7 @@ static double ease(double cur, double target)
 {
     if (_mapState == -2) return;
     const NSInteger i = sender.indexOfSelectedItem;
-    if (i >= 0 && i < OSI_TARGET_COUNT) [self setMapState:(int)i];
+    if (i >= 0 && i < (NSInteger)[_pickTargets count]) [self setMapState:[_pickTargets[(NSUInteger)i] intValue]];
 }
 
 - (void)showBound:(NSString *)name target:(int)target stolen:(const char *)stolen
@@ -1234,7 +949,7 @@ static double ease(double cur, double target)
 {
     for (int i = 0; i < _padRows; i++) {
         const int eff = osisession_gamepad_effective_port(_session, i);
-        NSString *text = eff >= 0 ? [NSString stringWithFormat:@"drives player %d", eff + 1] : @"drives nothing";
+        NSString *text = eff >= 0 ? [NSString stringWithFormat:@"drives joystick %d", eff + 1] : @"drives nothing";
         if (![_padEff[i].stringValue isEqualToString:text]) _padEff[i].stringValue = text;
     }
 }
@@ -1257,7 +972,7 @@ static double ease(double cur, double target)
         _padName[i].stringValue = nsstr(name);
         _padName[i].toolTip = nsstr(name);
         const int assign = osisession_gamepad_assignment(_session, i);
-        [_padAssign[i] selectItemAtIndex:(assign < 0 || assign > 1 ? 0 : assign + 1)];
+        [_padAssign[i] selectItemAtIndex:(assign < 0 || assign >= OSI_PLAYERS ? 0 : assign + 1)];
     }
     [self refreshPadPorts];
 }
@@ -1318,8 +1033,9 @@ static double ease(double cur, double target)
     const uint32_t ks = OsiKeysymFromEvent(e);
     if (!ks) return;
     if (_swallowKey && ks == _swallowKey) return;
-    if ([e isARepeat]) return;
-    if (ks == OSI_KEYSYM_F9 || ks == OSI_KEYSYM_F11 || ks == OSI_KEYSYM_F12) {
+    if ([e isARepeat] && _mapState != -2) return;
+    if (ks == OSI_KEYSYM_F1 || ks == OSI_KEYSYM_F9 || ks == OSI_KEYSYM_F11 || ks == OSI_KEYSYM_F12) {
+        if ([e isARepeat]) return;
         if (_appKeys) _appKeys(ks);
         return;
     }
@@ -1333,10 +1049,11 @@ static double ease(double cur, double target)
     /* a key bound to a system action goes to the app's queue, as a gamepad's does */
     const int sa = osisession_key_sysaction(_session, ks);
     if (sa >= 0) {
-        osisession_sysaction_post(_session, sa);
+        if (![e isARepeat]) osisession_sysaction_post(_session, sa);
         return;
     }
-    osisession_key(_session, ks, 1);
+    osisession_key_event(_session, ks, OsiUnicodeFromEvent(e), 1, OsiModsFromFlags([e modifierFlags]),
+                         [e isARepeat] ? 1 : 0);
 }
 
 - (void)panelKeyUp:(NSEvent *)e
@@ -1347,7 +1064,7 @@ static double ease(double cur, double target)
         _swallowKey = 0;
         return;
     }
-    osisession_key(_session, ks, 0);
+    osisession_key_event(_session, ks, OsiUnicodeFromEvent(e), 0, OsiModsFromFlags([e modifierFlags]), 0);
 }
 
 /* Shift, Control and Option bind too (Command is the menus'); otherwise
@@ -1362,7 +1079,7 @@ static double ease(double cur, double target)
         return;
     }
     if (_mapState != -2 && down) return;
-    osisession_key(_session, ks, down);
+    osisession_key_event(_session, ks, 0, down, OsiModsFromFlags([e modifierFlags]), 0);
 }
 
 /* ---- the window --------------------------------------------------------------------- */

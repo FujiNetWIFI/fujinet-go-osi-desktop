@@ -13,15 +13,20 @@
 
 #define FN_VIEW      OsiDisplayView
 #define FN_SESSION   osisession
-#define FN_FB_W      OSISESSION_FB_WIDTH
-#define FN_FB_H      OSISESSION_FB_HEIGHT
-#define FN_INITIAL_W 699
-#define FN_INITIAL_H 524
+#define FN_FB_W      OSISESSION_FB_MAX_WIDTH
+#define FN_FB_H      OSISESSION_FB_MAX_HEIGHT
+#define FN_INITIAL_W 640
+#define FN_INITIAL_H 480
 
-/* setMachine:squarePixels: (DisplayExtras.inc). */
+/* The frame is the display area's size (384x192, 512x224 or 512x256) and is
+ * fixed while a session runs but may change after a restart: the width is
+ * re-read with every new frame. */
+#define FN_VARIABLE_WIDTH 1
+
+/* setArea:squarePixels: (DisplayExtras.inc). */
 #define FN_EXTRA_METHODS "DisplayExtras.inc"
 
-/* The picture's width:height, set by setMachine:squarePixels:. */
+/* The picture's width:height, set by setArea:squarePixels:. */
 static _Atomic int s_fn_aspect_num = 4;
 static _Atomic int s_fn_aspect_den = 3;
 
@@ -32,17 +37,23 @@ static inline void fn_notify_vsync(FN_SESSION *s, int64_t ns)
     osisession_notify_vsync(s, ns);
 }
 
-/* Every frame is the whole 204 x 232; nothing to measure. */
-static inline int fn_pull_frame(FN_SESSION *s, uint32_t *dst, int *lines, uint64_t *serial)
+/* The newest frame, at the size the session says it is now. */
+static inline int fn_pull_frame_w(FN_SESSION *s, uint32_t *dst, int *width, int *lines, uint64_t *serial)
 {
-    *lines = FN_FB_H;
-    return osisession_copy_frame(s, dst, serial);
+    int w = 0, h = 0;
+    if (!s) return 0;
+    osisession_frame_size(s, &w, &h);
+    if (w <= 0 || h <= 0 || w > FN_FB_W || h > FN_FB_H) return 0;
+    if (!osisession_copy_frame(s, dst, serial)) return 0;
+    *width = w;
+    *lines = h;
+    return 1;
 }
 
-/* The machine and the "aspect" setting say which shape; the TV flag is not
- * used. */
-static inline double fn_picture_aspect(FN_SESSION *s, int lines, BOOL tv)
+/* The shape comes from the "display_area" and "aspect" settings
+ * (osisession_display_aspect), not from the frame's size or a TV flag. */
+static inline double fn_picture_aspect_w(FN_SESSION *s, int width, int lines, BOOL tv)
 {
-    (void)s; (void)lines; (void)tv;
+    (void)s; (void)width; (void)lines; (void)tv;
     return (double)atomic_load(&s_fn_aspect_num) / (double)atomic_load(&s_fn_aspect_den);
 }

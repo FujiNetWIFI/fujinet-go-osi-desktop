@@ -20,7 +20,7 @@
 #include "osividtab.h"
 
 #define MAX_OVERLAYS 8
-#define SWATCH_ROWS 16         /* four palettes of four values */
+#define SWATCH_ROWS 16         /* the 630's 16 colour nibbles */
 
 /* A C string as an NSString, never nil (invalid UTF-8 reads as empty). */
 static NSString *str(const char *text)
@@ -38,7 +38,7 @@ static NSColor *colorFromRGB(uint32_t rgb)
                                alpha:1.0];
 }
 
-/* The ink on the accent fill: the Videocarts yellow is bright, so the text on it is dark. */
+/* The ink on the accent fill: the putty is light, so the text on it is dark. */
 static NSColor *accentInk(void)
 {
     return colorFromRGB(OSISESSION_ACCENT_DARK_RGB);
@@ -59,12 +59,18 @@ static NSTextField *monoLabel(CGFloat width)
     return label;
 }
 
+/* Pads a name to a column (never cuts a longer one). */
+static NSString *padded(NSString *text, NSUInteger width)
+{
+    return text.length >= width ? text : [text stringByPaddingToLength:width withString:@" " startingAtIndex:0];
+}
+
 /* ---- the picture ------------------------------------------------------------------ */
 
 @interface OsiVideoPicture : NSView
 @property (nonatomic, assign) osivid_tab *tab;
 @property (nonatomic, copy) void (^onChanged)(void);        /* the inspector changed */
-@property (nonatomic, copy) void (^onBreak)(void);          /* a double-click: break on the pixel */
+@property (nonatomic, copy) void (^onBreak)(void);          /* a double-click: break on the cell */
 - (void)sync;                                               /* the controller re-rendered */
 @end
 
@@ -233,6 +239,7 @@ static NSTextField *monoLabel(CGFloat width)
 @end
 
 @implementation OsiVideoTab {
+    osidebug *_dbg;
     osivid_tab *_tab;
     NSView *_root;
     NSPopUpButton *_viewPopup, *_zoomPopup;
@@ -241,15 +248,15 @@ static NSTextField *monoLabel(CGFloat width)
     NSButton *_filterBox[5];
     NSTextField *_status, *_note, *_pixelText, *_timingText, *_writesNote;
     NSTextField *_swatchLabel[SWATCH_ROWS];
-    OsiSwatchView *_swatchView[SWATCH_ROWS];
+    OsiSwatchView *_swatchBg[SWATCH_ROWS], *_swatchFg[SWATCH_ROWS];
     OsiVideoPicture *_picture;
     NSScrollView *_scroll;
     NSTabView *_sections;
-    NSTableView *_regsTable, *_linesTable, *_writesTable;
+    NSTableView *_regsTable, *_rowsTable, *_writesTable;
     NSProgressIndicator *_beam;
-    NSString *_regsSignature, *_linesSignature, *_writesSignature;
+    NSString *_regsSignature, *_rowsSignature, *_writesSignature;
     BOOL _updating;
-    int _regCount, _lineCount, _writeCount;
+    int _regCount, _rowCount, _writeCount;
     int _viewportWidth, _viewportHeight;
     id _resizeObserver;
 }
@@ -260,6 +267,7 @@ static NSTextField *monoLabel(CGFloat width)
 {
     self = [super init];
     if (!self) return nil;
+    _dbg = debugger;
     _tab = osivid_tab_new(debugger);
     [self build];
     return self;
@@ -284,18 +292,19 @@ static NSTextField *monoLabel(CGFloat width)
     for (int i = 0; i < OSIVID_V_COUNT; i++) [_viewPopup addItemWithTitle:str(osivid_view_name(i))];
     _viewPopup.target = self;
     _viewPopup.action = @selector(onView:);
-    _viewPopup.toolTip = @"Display: the last frame the console finished.\n"
-                          "Decoded: the whole VRAM, hidden cells hatched, each row in its own palette.\n"
-                          "Beam: what a CRT shows, the rows the beam has passed this frame.\n"
-                          "Values: the VRAM's raw 0-3 values as flat false colours.\n"
-                          "Live: the VRAM as it is now, drawn like Display.";
+    _viewPopup.toolTip = @"Display: the visible area of the last frame the C1P finished.\n"
+                          "Raster: the whole 512 x 256 the board scans, the visible area outlined.\n"
+                          "Beam: the raster as the beam draws it, the rest last frame's, dimmed.\n"
+                          "Cells: the screen memory as character codes.\n"
+                          "Colours: the 630's colour memory as swatches.\n"
+                          "Charset: the 256 glyphs.";
     _zoomPopup = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     for (int i = 0; i < zoomCount; i++)
         [_zoomPopup addItemWithTitle:zooms[i] == 0 ? @"Fit" : [NSString stringWithFormat:@"%d×", zooms[i]]];
     _zoomPopup.target = self;
     _zoomPopup.action = @selector(onZoom:);
     _breakButton = [NSButton buttonWithTitle:@"Break on writes" target:self action:@selector(onBreak:)];
-    _breakButton.toolTip = @"Add a VRAM write breakpoint on the inspected cell";
+    _breakButton.toolTip = @"Add a write breakpoint on the inspected cell's screen (and colour) address";
     NSStackView *bar = [NSStackView stackViewWithViews:@[[NSTextField labelWithString:@"View"], _viewPopup,
                                                          [NSTextField labelWithString:@"Zoom"], _zoomPopup,
                                                          _breakButton]];
@@ -344,10 +353,10 @@ static NSTextField *monoLabel(CGFloat width)
         [weak viewportChanged];
     }];
 
-    /* ---- the sections, in osivid_section_name order */
+    /* ---- the sections, in osivid_section_name order: Cell Registers Colours Rows Writes Timing */
     _sections = [[NSTabView alloc] init];
     _sections.delegate = self;
-    {   /* Pixel */
+    {   /* Cell: the inspector */
         _pixelText = monoLabel(370);
         _pixelBreak = [NSButton buttonWithTitle:@"Break on writes" target:self action:@selector(onBreak:)];
         NSButton *unpin = [NSButton buttonWithTitle:@"Unpin" target:self action:@selector(onUnpin:)];
@@ -358,22 +367,24 @@ static NSTextField *monoLabel(CGFloat width)
         page.orientation = NSUserInterfaceLayoutOrientationVertical;
         page.alignment = NSLayoutAttributeLeading;
         page.spacing = 8;
-        [self addSection:@"Pixel" content:page];
+        [self addSection:str(osivid_section_name(OSIVID_S_CELL)) content:page];
     }
-    {   /* Registers: the four output latches, the cell and the sound */
+    {   /* Registers: $D800 and its bits, the 630's tone, the keyboard's row select */
         _regsTable = [[NSTableView alloc] init];
-        [self addSection:@"Registers" content:[self scrollForTable:_regsTable
-                                                           columns:@[@"name", @"raw", @"comp", @"val", @"meaning", @"last"]
-                                                            titles:@[@"Register", @"Raw", @"~Raw", @"Value", @"Meaning", @"Last OUT"]
-                                                            widths:@[@60, @40, @40, @120, @250, @130]]];
+        [self addSection:str(osivid_section_name(OSIVID_S_REGISTERS))
+                 content:[self scrollForTable:_regsTable
+                                      columns:@[@"name", @"addr", @"raw", @"val", @"meaning", @"last"]
+                                       titles:@[@"Register", @"Address", @"Raw", @"Value", @"Meaning", @"Last write"]
+                                       widths:@[@60, @56, @40, @80, @280, @150]]];
     }
-    {   /* Colours: four palettes of four values */
+    {   /* Colours: the 630's 16 nibbles, background and foreground */
         NSMutableArray<NSView *> *rows = [NSMutableArray array];
         for (int i = 0; i < SWATCH_ROWS; i++) {
-            _swatchView[i] = [[OsiSwatchView alloc] initWithFrame:NSMakeRect(0, 0, 22, 16)];
+            _swatchBg[i] = [[OsiSwatchView alloc] initWithFrame:NSMakeRect(0, 0, 22, 16)];
+            _swatchFg[i] = [[OsiSwatchView alloc] initWithFrame:NSMakeRect(0, 0, 22, 16)];
             _swatchLabel[i] = monoLabel(0);
             _swatchLabel[i].selectable = NO;
-            NSStackView *row = [NSStackView stackViewWithViews:@[_swatchView[i], _swatchLabel[i]]];
+            NSStackView *row = [NSStackView stackViewWithViews:@[_swatchBg[i], _swatchFg[i], _swatchLabel[i]]];
             row.orientation = NSUserInterfaceLayoutOrientationHorizontal;
             row.spacing = 8;
             [rows addObject:row];
@@ -390,18 +401,19 @@ static NSTextField *monoLabel(CGFloat width)
         NSClipView *clip = colours.contentView;
         [page.topAnchor constraintEqualToAnchor:clip.topAnchor].active = YES;
         [page.leadingAnchor constraintEqualToAnchor:clip.leadingAnchor].active = YES;
-        [self addSection:@"Colours" content:colours];
+        [self addSection:str(osivid_section_name(OSIVID_S_COLOURS)) content:colours];
     }
-    {   /* Lines: the 64 VRAM rows */
-        _linesTable = [[NSTableView alloc] init];
-        [self addSection:@"Lines" content:[self scrollForTable:_linesTable
-                                                       columns:@[@"row", @"line", @"vis", @"pal", @"bg", @"writes", @"palw", @"last"]
-                                                        titles:@[@"Row", @"Line", @"Vis", @"Palette", @"Background", @"Writes", @"Pal wr", @"Last writer"]
-                                                        widths:@[@36, @40, @30, @110, @70, @46, @46, @120]]];
-        _linesTable.toolTip = @"Click a row to inspect the row's cell its last writer wrote";
+    {   /* Rows: the character rows of the current mode */
+        _rowsTable = [[NSTableView alloc] init];
+        [self addSection:str(osivid_section_name(OSIVID_S_ROWS))
+                 content:[self scrollForTable:_rowsTable
+                                      columns:@[@"row", @"line", @"vis", @"addr", @"text", @"writes", @"last"]
+                                       titles:@[@"Row", @"Line", @"Vis", @"Address", @"Characters", @"Writes", @"Last writer"]
+                                       widths:@[@36, @40, @30, @56, @280, @46, @120]]];
+        _rowsTable.toolTip = @"Click a row to inspect the cell its last writer wrote";
     }
-    {   /* Writes: the VRAM write log with its filters */
-        static NSString *const titles[5] = { @"This frame", @"Changes only", @"Palette columns", @"Inspected cell",
+    {   /* Writes: the screen and colour write log with its filters */
+        static NSString *const titles[5] = { @"This frame", @"Changes only", @"Colour memory only", @"Inspected cell",
                                              @"Inspected row" };
         NSMutableArray<NSView *> *boxes = [NSMutableArray array];
         for (int i = 0; i < 5; i++) {
@@ -429,7 +441,7 @@ static NSTextField *monoLabel(CGFloat width)
         page.alignment = NSLayoutAttributeLeading;
         page.spacing = 6;
         [table.widthAnchor constraintEqualToAnchor:page.widthAnchor].active = YES;
-        [self addSection:@"Writes" content:page];
+        [self addSection:str(osivid_section_name(OSIVID_S_WRITES)) content:page];
     }
     {   /* Timing */
         _beam = [[NSProgressIndicator alloc] init];
@@ -442,7 +454,7 @@ static NSTextField *monoLabel(CGFloat width)
         page.alignment = NSLayoutAttributeLeading;
         page.spacing = 8;
         [_beam.widthAnchor constraintEqualToAnchor:page.widthAnchor].active = YES;
-        [self addSection:@"Timing" content:page];
+        [self addSection:str(osivid_section_name(OSIVID_S_TIMING)) content:page];
     }
     [_sections.widthAnchor constraintEqualToConstant:560].active = YES;
 
@@ -498,7 +510,7 @@ static NSTextField *monoLabel(CGFloat width)
     [content.trailingAnchor constraintEqualToAnchor:holder.trailingAnchor constant:-6].active = YES;
     [content.topAnchor constraintEqualToAnchor:holder.topAnchor constant:6].active = YES;
     /* tables, and the Writes page with its table, take the whole height */
-    if ([content isKindOfClass:[NSScrollView class]] || [title isEqualToString:@"Writes"])
+    if ([content isKindOfClass:[NSScrollView class]] || [title isEqualToString:str(osivid_section_name(OSIVID_S_WRITES))])
         [content.bottomAnchor constraintEqualToAnchor:holder.bottomAnchor constant:-6].active = YES;
     item.view = holder;
     [_sections addTabViewItem:item];
@@ -548,7 +560,7 @@ static NSTextField *monoLabel(CGFloat width)
     osivid_tab_write_filter(_tab, &filter);
     filter.this_frame = _filterBox[0].state == NSControlStateValueOn;
     filter.changes_only = _filterBox[1].state == NSControlStateValueOn;
-    filter.palette_cols = _filterBox[2].state == NSControlStateValueOn;
+    filter.colour_only = _filterBox[2].state == NSControlStateValueOn;
     filter.inspected_cell = _filterBox[3].state == NSControlStateValueOn;
     filter.inspected_row = _filterBox[4].state == NSControlStateValueOn;
     osivid_tab_set_write_filter(_tab, &filter);
@@ -564,10 +576,10 @@ static NSTextField *monoLabel(CGFloat width)
     [self refreshView:OSIVID_TAB_TABLES];
 }
 
-/* A VRAM write breakpoint on the inspected cell, with a note of what happened. */
+/* A write breakpoint on the inspected cell, with a note of what happened. */
 - (void)breakOnPixel
 {
-    const int ident = osivid_tab_break_on_pixel(_tab);
+    const int ident = osivid_tab_break_on_cell(_tab);
     _note.stringValue = ident >= 0 ? @"Break on writes to the cell (see Breakpoints)"
                                    : @"Nothing to break on: inspect a cell first (hover, or click to pin)";
 }
@@ -608,22 +620,34 @@ static NSTextField *monoLabel(CGFloat width)
     }
 }
 
-/* A click on a Lines or Writes row inspects that cell. */
+/* A click on a Rows or Writes row inspects that cell. */
 - (void)tableViewSelectionDidChange:(NSNotification *)note
 {
     NSTableView *table = note.object;
     if (_updating || table.selectedRow < 0) return;
     const NSInteger row = table.selectedRow;
-    if (table == _linesTable) {
-        const osivid_line_row *lines = NULL;
-        const int count = osivid_tab_lines(_tab, &lines);
-        if (!lines || row >= count) return;
-        osivid_tab_pin_cell(_tab, lines[row].row, lines[row].last_col >= 0 ? lines[row].last_col : OSIDEBUG_VIS_COL0);
+    if (table == _rowsTable) {
+        const osivid_row *rows = NULL;
+        const int count = osivid_tab_rows(_tab, &rows);
+        if (!rows || row >= count) return;
+        int col = rows[row].last_col;
+        if (col < 0) {
+            osidebug_video video;
+            memset(&video, 0, sizeof video);
+            osidebug_video_get(_dbg, &video);
+            col = video.vis_col0;
+        }
+        osivid_tab_pin_cell(_tab, rows[row].row, col);
     } else if (table == _writesTable) {
-        const osidebug_vram_write *writes = NULL;
+        const osidebug_screen_write *writes = NULL;
         const int count = osivid_tab_writes(_tab, &writes);
         if (!writes || row >= count) return;
-        osivid_tab_pin_cell(_tab, writes[row].row, writes[row].col);
+        osidebug_video video;
+        memset(&video, 0, sizeof video);
+        osidebug_video_get(_dbg, &video);
+        const int cols = video.cols > 0 ? video.cols : 32;
+        const int offset = writes[row].addr & 0x3FF;
+        osivid_tab_pin_cell(_tab, offset / cols, offset % cols);
     } else {
         return;
     }
@@ -652,7 +676,7 @@ static NSTextField *monoLabel(CGFloat width)
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)table
 {
-    if (table == _linesTable) return _lineCount;
+    if (table == _rowsTable) return _rowCount;
     if (table == _writesTable) return _writeCount;
     return _regCount;
 }
@@ -667,31 +691,29 @@ static NSTextField *monoLabel(CGFloat width)
         const int count = osivid_tab_regs(_tab, &regs);
         if (!regs || row < 0 || row >= count) return nil;
         if ([identifier isEqualToString:@"name"]) text = str(regs[row].name);
-        else if ([identifier isEqualToString:@"raw"]) text = regs[row].port >= 0 ? [NSString stringWithFormat:@"%02X", regs[row].raw] : @"";
-        else if ([identifier isEqualToString:@"comp"]) text = regs[row].port >= 0 ? [NSString stringWithFormat:@"%02X", regs[row].comp] : @"";
+        else if ([identifier isEqualToString:@"addr"]) text = regs[row].addr >= 0 ? [NSString stringWithFormat:@"$%04X", regs[row].addr] : @"";
+        else if ([identifier isEqualToString:@"raw"]) text = regs[row].addr >= 0 ? [NSString stringWithFormat:@"%02X", regs[row].raw] : @"";
         else if ([identifier isEqualToString:@"val"]) text = str(regs[row].value);
         else if ([identifier isEqualToString:@"last"]) text = str(regs[row].last);
         else text = str(regs[row].meaning);
         hot = regs[row].age < OSIVID_REG_FADE;
-    } else if (table == _linesTable) {
-        const osivid_line_row *lines = NULL;
-        const int count = osivid_tab_lines(_tab, &lines);
-        if (!lines || row < 0 || row >= count) return nil;
-        if ([identifier isEqualToString:@"row"]) text = [NSString stringWithFormat:@"%d", lines[row].row];
-        else if ([identifier isEqualToString:@"line"]) text = [NSString stringWithFormat:@"%d", lines[row].scanline];
-        else if ([identifier isEqualToString:@"vis"]) text = lines[row].visible ? @"yes" : @"";
-        else if ([identifier isEqualToString:@"pal"])
-            text = [NSString stringWithFormat:@"%d %@", lines[row].palette, str(lines[row].palette_name)];
-        else if ([identifier isEqualToString:@"bg"]) text = [NSString stringWithFormat:@"#%06X", lines[row].background & 0xFFFFFF];
-        else if ([identifier isEqualToString:@"writes"]) text = [NSString stringWithFormat:@"%d", lines[row].writes];
-        else if ([identifier isEqualToString:@"palw"]) text = [NSString stringWithFormat:@"%d", lines[row].pal_writes];
+    } else if (table == _rowsTable) {
+        const osivid_row *rows = NULL;
+        const int count = osivid_tab_rows(_tab, &rows);
+        if (!rows || row < 0 || row >= count) return nil;
+        if ([identifier isEqualToString:@"row"]) text = [NSString stringWithFormat:@"%d", rows[row].row];
+        else if ([identifier isEqualToString:@"line"]) text = [NSString stringWithFormat:@"%d", rows[row].scanline];
+        else if ([identifier isEqualToString:@"vis"]) text = rows[row].visible ? @"yes" : @"";
+        else if ([identifier isEqualToString:@"addr"]) text = [NSString stringWithFormat:@"$%04X", rows[row].addr];
+        else if ([identifier isEqualToString:@"text"]) text = str(rows[row].text);
+        else if ([identifier isEqualToString:@"writes"]) text = [NSString stringWithFormat:@"%d", rows[row].writes];
         else
-            text = lines[row].last_pc >= 0 ? [NSString stringWithFormat:@"$%04X col %d f%u", lines[row].last_pc,
-                                                                        lines[row].last_col, lines[row].last_frame]
-                                           : @"";
-        hot = lines[row].beam != 0;
+            text = rows[row].last_pc >= 0 ? [NSString stringWithFormat:@"$%04X col %d f%u", rows[row].last_pc,
+                                                                        rows[row].last_col, rows[row].last_frame]
+                                          : @"";
+        hot = rows[row].beam != 0;
     } else {
-        const osidebug_vram_write *writes = NULL;
+        const osidebug_screen_write *writes = NULL;
         const int count = osivid_tab_writes(_tab, &writes);
         if (!writes || row < 0 || row >= count) return nil;
         char line[160];
@@ -728,33 +750,33 @@ static NSTextField *monoLabel(CGFloat width)
     _updating = NO;
 }
 
-- (void)fillLines
+- (void)fillRows
 {
-    const osivid_line_row *lines = NULL;
-    const int count = osivid_tab_lines(_tab, &lines);
+    const osivid_row *rows = NULL;
+    const int count = osivid_tab_rows(_tab, &rows);
     NSMutableString *signature = [NSMutableString string];
-    for (int i = 0; lines && i < count; i++)
-        [signature appendFormat:@"%d:%d:%d:%d:%d:%X:%d;", lines[i].palette, lines[i].writes, lines[i].pal_writes,
-                                lines[i].last_pc, lines[i].last_col, lines[i].background, lines[i].beam];
+    for (int i = 0; rows && i < count; i++)
+        [signature appendFormat:@"%d:%d:%d:%d:%s:%d;", rows[i].writes, rows[i].last_pc, rows[i].last_col, rows[i].beam,
+                                rows[i].text, rows[i].visible];
     [signature appendFormat:@"%d", count];
-    if ([signature isEqualToString:_linesSignature]) return;
-    _linesSignature = signature;
-    _lineCount = lines ? count : 0;
+    if ([signature isEqualToString:_rowsSignature]) return;
+    _rowsSignature = signature;
+    _rowCount = rows ? count : 0;
     _updating = YES;
-    [_linesTable reloadData];
+    [_rowsTable reloadData];
     _updating = NO;
 }
 
 - (void)fillWrites
 {
-    const osidebug_vram_write *writes = NULL;
+    const osidebug_screen_write *writes = NULL;
     const int count = osivid_tab_writes(_tab, &writes);
     osivid_write_filter filter;
     osivid_tab_write_filter(_tab, &filter);
     _updating = YES;
     _filterBox[0].state = filter.this_frame ? NSControlStateValueOn : NSControlStateValueOff;
     _filterBox[1].state = filter.changes_only ? NSControlStateValueOn : NSControlStateValueOff;
-    _filterBox[2].state = filter.palette_cols ? NSControlStateValueOn : NSControlStateValueOff;
+    _filterBox[2].state = filter.colour_only ? NSControlStateValueOn : NSControlStateValueOff;
     _filterBox[3].state = filter.inspected_cell ? NSControlStateValueOn : NSControlStateValueOff;
     _filterBox[4].state = filter.inspected_row ? NSControlStateValueOn : NSControlStateValueOff;
     _updating = NO;
@@ -783,22 +805,17 @@ static NSTextField *monoLabel(CGFloat width)
     for (int i = 0; i < SWATCH_ROWS; i++) {
         if (!swatches || i >= count) {
             _swatchLabel[i].stringValue = @"";
-            _swatchView[i].color = nil;
+            _swatchBg[i].color = nil;
+            _swatchFg[i].color = nil;
             continue;
         }
-        _swatchView[i].color = colorFromRGB(swatches[i].rgb);
-        _swatchLabel[i].stringValue = [NSString stringWithFormat:@"%@pal %d %@  v%d %@  #%06X  %d rows  %ld cells",
-                                       swatches[i].inspected ? @"> " : @"  ", swatches[i].palette,
-                                       padded(str(swatches[i].palette_name), 14), swatches[i].value,
-                                       padded(str(swatches[i].name), 11), swatches[i].rgb & 0xFFFFFF,
-                                       swatches[i].rows, swatches[i].cells];
+        _swatchBg[i].color = colorFromRGB(swatches[i].bg);
+        _swatchFg[i].color = colorFromRGB(swatches[i].fg);
+        _swatchLabel[i].stringValue = [NSString stringWithFormat:@"%@%2d %@  bg #%06X  fg #%06X  %ld cells",
+                                       swatches[i].inspected ? @"> " : @"  ", swatches[i].nibble,
+                                       padded(str(swatches[i].name), 14), swatches[i].bg & 0xFFFFFF,
+                                       swatches[i].fg & 0xFFFFFF, swatches[i].cells];
     }
-}
-
-/* Pads a name to a column (never cuts a longer one). */
-static NSString *padded(NSString *text, NSUInteger width)
-{
-    return text.length >= width ? text : [text stringByPaddingToLength:width withString:@" " startingAtIndex:0];
 }
 
 - (void)fillTiming
@@ -837,7 +854,7 @@ static NSString *padded(NSString *text, NSUInteger width)
         switch ([self sectionIndex]) {
         case OSIVID_S_REGISTERS: [self fillRegs]; break;
         case OSIVID_S_COLOURS: [self fillColours]; break;
-        case OSIVID_S_LINES: [self fillLines]; break;
+        case OSIVID_S_ROWS: [self fillRows]; break;
         case OSIVID_S_WRITES: [self fillWrites]; break;
         case OSIVID_S_TIMING: [self fillTiming]; break;
         default: break;

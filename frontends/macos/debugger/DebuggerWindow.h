@@ -1,6 +1,6 @@
 /*
- * The AppKit debugger window over the Fairchild F8 (F3850) / Channel F video
- * debugger engine (osidebug.h).
+ * The AppKit debugger window over the Challenger 1P (6502) debugger engine
+ * (osidebug.h).
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once

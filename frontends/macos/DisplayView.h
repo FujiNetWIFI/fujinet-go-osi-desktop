@@ -10,10 +10,10 @@
 
 @interface OsiDisplayView : NSView
 - (instancetype)initWithSession:(osisession *)session;
-/* The shape the 204x232 picture is shown at: osisession_display_aspect for
- * this machine (the TV's 4:3, setting "aspect" 0, the default; or square
- * pixels, 1). Call again when the machine changes. */
-- (void)setMachine:(int)machine squarePixels:(BOOL)square;
+/* The shape the picture is shown at: osisession_display_aspect for the
+ * display area (the TV's shape, setting "aspect" 0, the default; or square
+ * dots, 1). Call again when the area or the setting changes. */
+- (void)setArea:(int)area squarePixels:(BOOL)square;
 - (void)setSmooth:(BOOL)smooth;
 /* Starts or stops the frame clock to match whether the window can be seen
  * (on screen, not occluded, not miniaturized, the app not hidden). It follows

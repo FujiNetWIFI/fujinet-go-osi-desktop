@@ -19,10 +19,21 @@ uint32_t OsiKeysymFromEvent(NSEvent *event);
 /* The keysym for a modifier flag change (flagsChanged), or 0. Sets *down. */
 uint32_t OsiKeysymFromFlagsChange(NSEvent *event, int *down);
 
-/* This app's accent colour (OSISESSION_ACCENT_RGB): the Videocarts' yellow
- * (#F2C300). For fills and highlights; dark text sits on it. */
+/* The OSI_MOD_* bits for a set of modifier flags. Control is OSI_MOD_CTRL:
+ * on the C1P it is the CTRL key (Ctrl+C stops BASIC), never an app shortcut;
+ * Command is OSI_MOD_META and belongs to the menus. */
+unsigned OsiModsFromFlags(NSEventModifierFlags flags);
+
+/* The character a key press typed, for osisession_key_event: the event's
+ * characters, or with Control held the character the key makes without it
+ * (AppKit would hand over a control code); 0 for a key that types none (arrows,
+ * function keys, Return/Tab/Escape/Delete, which the keysym carries). */
+uint32_t OsiUnicodeFromEvent(NSEvent *event);
+
+/* This app's accent colour (OSISESSION_ACCENT_RGB): the C1P's putty
+ * (#CDC5BA). For fills and highlights; dark text sits on it. */
 NSColor *OsiAccentColor(void);
 
-/* The accent for TEXT and thin strokes: on a light appearance the yellow is
- * OSISESSION_ACCENT_DARK_RGB (#8A6D00) instead. */
+/* The accent for TEXT and thin strokes: on a light appearance the putty is
+ * OSISESSION_ACCENT_DARK_RGB (#6B6355) instead. */
 NSColor *OsiAccentTextColor(void);

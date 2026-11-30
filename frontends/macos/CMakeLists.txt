@@ -35,7 +35,7 @@ set_source_files_properties("${OSI_ICNS}" PROPERTIES
 
 set_target_properties(fujinet-go-osi-macos PROPERTIES
   # The bundle is named for the product, not the target: "FujiNet Go
-  # Channel F.app", which is what the packaging workflow refers to. It has to
+  # OSI.app", which is what the packaging workflow refers to. It has to
   # agree with MACOSX_BUNDLE_EXECUTABLE_NAME, which names the binary inside.
   OUTPUT_NAME "FujiNet Go OSI"
   MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/Info.plist.in"

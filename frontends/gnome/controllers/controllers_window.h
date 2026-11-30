@@ -1,11 +1,9 @@
 /*
- * The Controllers window -- the Channel F console drawn as a player sees it:
- * the panel (RESET, 1 TIME, 2 MODE, 3 HOLD, 4 START) across the top and both
- * hand controllers below it, each as two views of its knob (from above with
- * eight direction wedges and the twist arrows, from the side with PULL and
- * PUSH). Held controls light up in the accent whoever holds them, the pointer
- * works the knobs, and Map mode rebinds any control to a key or a gamepad
- * button.
+ * The Controllers window -- the Challenger 1P's keyboard (the putty deck, the
+ * CHALLENGER 1P nameplate, 53 black keys) and its two joysticks as a player
+ * sees them. Held parts light up in the accent whoever holds them, the pointer
+ * presses keys and moves the sticks, and Map mode rebinds any part to a key or
+ * a gamepad button.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later

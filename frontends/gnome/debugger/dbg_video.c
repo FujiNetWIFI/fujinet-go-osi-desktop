@@ -1,19 +1,20 @@
 /*
- * The debugger's Video tab (GTK4/cairo): the Channel F's 128 x 64 video RAM,
- * its row palettes and its four I/O ports.
+ * The debugger's Video tab (GTK4/cairo): the Challenger 1P's screen memory,
+ * the 630's colour memory, $D800 and the beam.
  *
  * Everything that decides what to show lives in the core (osividtab.h): this
  * file is widgets. The picture is drawn from the controller's cached buffer
  * (0xFFRRGGBB, drawn as CAIRO_FORMAT_RGB24 with a nearest filter), so a mouse
  * move redraws only the marks. Only the section showing is filled in.
  *
- *   left   the view (Display, Decoded, Beam, Values, Live), the zoom, the
- *          overlays, Break on writes, and the picture; hover inspects a cell,
- *          a click pins it, a double-click breaks on writes to it.
- *   right  six sections: Pixel (the inspected cell), Registers (ports 0, 1, 4
- *          and 5 raw, complemented and decoded), Colours (the four palettes),
- *          Lines (the 64 VRAM rows), Writes (the filtered VRAM write log) and
- *          Timing.
+ *   left   the view (Display, Raster, Beam, Cells, Colours, Charset), the
+ *          zoom, the overlays, Break on writes, and the picture; hover
+ *          inspects a cell, a click pins it, a double-click breaks on writes
+ *          to it.
+ *   right  six sections: Cell (the inspected cell), Registers ($D800 and the
+ *          630's registers decoded), Colours (the 630's sixteen nibbles),
+ *          Rows (the character rows), Writes (the filtered screen/colour
+ *          write log) and Timing.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -25,11 +26,12 @@
 
 #include "osividtab.h"
 
-#define NSWATCH 16          /* four palettes of four values */
+#define NSWATCH 16          /* the 630's sixteen colour nibbles */
 #define MAX_OVERLAYS 16
 #define ACCENT_TEXT "#000000"
 
 typedef struct {
+    osidebug *dbg;
     osivid_tab *tab;
     GtkDropDown *view, *zoom;
     GtkWidget *brk_top, *brk_pix;
@@ -41,8 +43,8 @@ typedef struct {
     int vp_w, vp_h;
     GtkNotebook *sections;
     GtkLabel *pixel_text, *pixel_note;
-    GtkTextView *regs_text, *lines_text, *writes_text;
-    char *regs_sig, *lines_sig, *writes_sig;
+    GtkTextView *regs_text, *rows_text, *writes_text;
+    char *regs_sig, *rows_sig, *writes_sig;
     GtkCheckButton *wf[5];
     gboolean wf_sync;
     GtkDrawingArea *swatch_box[NSWATCH];
@@ -143,7 +145,7 @@ static void update_pixel_section(Vid *v)
 static void do_break_pixel(Vid *v)
 {
     const osivid_pixel *p = osivid_tab_pixel(v->tab);
-    int id = osivid_tab_break_on_pixel(v->tab);
+    int id = osivid_tab_break_on_cell(v->tab);
     char buf[160];
     if (id >= 0 && p)
         g_snprintf(buf, sizeof buf, "Break on writes to row %d col %d", p->row, p->col);
@@ -228,15 +230,13 @@ static void fill_regs(Vid *v)
     const osivid_reg *r;
     int n = osivid_tab_regs(v->tab, &r), i;
     GString *s = g_string_new(NULL), *hl = g_string_new(NULL);
-    g_string_append(s, "Register  Raw  ~Raw  Value                   Last write            Meaning\n");
+    g_string_append(s, "Register  Raw   Value        Last write                    Meaning\n");
     g_string_append_c(hl, '0');
     for (i = 0; i < n; i++) {
-        char raw[8] = "", comp[8] = "";
-        if (r[i].port >= 0) {
+        char raw[8] = "";
+        if (r[i].addr >= 0)
             g_snprintf(raw, sizeof raw, "$%02X", r[i].raw);
-            g_snprintf(comp, sizeof comp, "$%02X", r[i].comp);
-        }
-        g_string_append_printf(s, "%-9s %-4s %-5s %-23s %-21s %s\n", r[i].name, raw, comp, r[i].value,
+        g_string_append_printf(s, "%-9s %-5s %-12s %-29s %s\n", r[i].name, raw, r[i].value,
                                r[i].last, r[i].meaning);
         g_string_append_c(hl, r[i].age < OSIVID_REG_FADE ? '1' : '0');
     }
@@ -246,33 +246,32 @@ static void fill_regs(Vid *v)
     g_string_free(hl, TRUE);
 }
 
-static void fill_lines(Vid *v)
+static void fill_rows(Vid *v)
 {
-    const osivid_line_row *r;
-    int n = osivid_tab_lines(v->tab, &r), i;
+    const osivid_row *r;
+    int n = osivid_tab_rows(v->tab, &r), i;
     GString *s = g_string_new(NULL), *hl = g_string_new(NULL);
-    g_string_append(s, "Row  Line  Pal  Background  Writes  PalW  Last writer      Notes\n");
+    g_string_append(s, "Row  Line  Addr  Writes  Last writer     Text\n");
     g_string_append_c(hl, '0');
     for (i = 0; i < n; i++) {
         char writer[40] = "-";
         if (r[i].last_pc >= 0)
-            g_snprintf(writer, sizeof writer, "$%04X col %d f%u", r[i].last_pc, r[i].last_col,
+            g_snprintf(writer, sizeof writer, "$%04X c%d f%u", r[i].last_pc, r[i].last_col,
                        r[i].last_frame);
-        g_string_append_printf(s, "%3d  %4d  %3d  #%06X    %6d  %4d  %-16s %s%s\n", r[i].row,
-                               r[i].scanline, r[i].palette, r[i].background & 0xFFFFFF, r[i].writes,
-                               r[i].pal_writes, writer, r[i].visible ? "" : "hidden ",
-                               r[i].beam ? "<- beam" : "");
-        g_string_append_c(hl, (r[i].beam || r[i].pal_writes > 0) ? '1' : '0');
+        g_string_append_printf(s, "%3d  %4d  %04X  %6d  %-15s %s%s%s\n", r[i].row, r[i].scanline,
+                               r[i].addr, r[i].writes, writer, r[i].text,
+                               r[i].visible ? "" : "  (hidden)", r[i].beam ? "  <- beam" : "");
+        g_string_append_c(hl, (r[i].beam || r[i].writes > 0) ? '1' : '0');
     }
     if (!n) g_string_append(s, "The machine is not running.\n");
-    put_table(v->lines_text, &v->lines_sig, s, hl);
+    put_table(v->rows_text, &v->rows_sig, s, hl);
     g_string_free(s, TRUE);
     g_string_free(hl, TRUE);
 }
 
 static void fill_writes(Vid *v)
 {
-    const osidebug_vram_write *w;
+    const osidebug_screen_write *w;
     int n = osivid_tab_writes(v->tab, &w), i;
     GString *s = g_string_new(NULL), *hl = g_string_new(NULL);
     g_string_append_c(hl, '0');
@@ -283,35 +282,40 @@ static void fill_writes(Vid *v)
         g_string_append_c(s, '\n');
         g_string_append_c(hl, w[i].value != w[i].old ? '1' : '0');
     }
-    if (!n) g_string_append(s, "(no VRAM writes match since the debugger attached)\n");
+    if (!n) g_string_append(s, "(no screen writes match since the debugger attached)\n");
     else g_string_prepend(s, "Click a line to inspect its cell.\n");
     put_table(v->writes_text, &v->writes_sig, s, hl);
     g_string_free(s, TRUE);
     g_string_free(hl, TRUE);
 }
 
-/* A click on a Writes line pins the cell it wrote; on a Lines line, the row's
+/* A click on a Writes line pins the cell it wrote; on a Rows line, the row's
  * first visible cell. */
 static void on_table_click(GtkGestureClick *g, int n, double x, double y, gpointer ud)
 {
     Vid *v = ud;
     GtkTextView *tv = GTK_TEXT_VIEW(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(g)));
     GtkTextIter it;
+    osidebug_video vv;
     int bx, by, line;
     (void)n;
+    osidebug_video_get(v->dbg, &vv);
     gtk_text_view_window_to_buffer_coords(tv, GTK_TEXT_WINDOW_WIDGET, (int)x, (int)y, &bx, &by);
     gtk_text_view_get_line_at_y(tv, &it, by, NULL);
     line = gtk_text_iter_get_line(&it);
     if (tv == v->writes_text) {
-        const osidebug_vram_write *w;
+        const osidebug_screen_write *w;
         const int count = osivid_tab_writes(v->tab, &w);
         const int index = line - 1;                 /* the hint line comes first */
-        if (index < 0 || index >= count) return;
-        osivid_tab_pin_cell(v->tab, w[index].row, w[index].col);
+        if (index < 0 || index >= count || vv.cols <= 0) return;
+        {
+            const int cell = w[index].addr & 0x3FF;
+            osivid_tab_pin_cell(v->tab, cell / vv.cols, cell % vv.cols);
+        }
     } else {
         const int row = line - 1;                   /* the header comes first */
-        if (row < 0 || row >= OSIDEBUG_VRAM_ROWS) return;
-        osivid_tab_pin_cell(v->tab, row, OSIDEBUG_VIS_COL0);
+        if (row < 0 || row >= vv.rows) return;
+        osivid_tab_pin_cell(v->tab, row, vv.vis_col0);
     }
     gtk_widget_queue_draw(GTK_WIDGET(v->pic));
     update_pixel_section(v);
@@ -326,8 +330,11 @@ static void draw_swatch(GtkDrawingArea *area, cairo_t *cr, int w, int h, gpointe
     int index = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(area), "idx"));
     (void)w; (void)h;
     if (osivid_tab_swatches(v->tab, &sw) <= index) return;
-    set_rgb(cr, sw[index].rgb);
+    set_rgb(cr, sw[index].bg);
     cairo_rectangle(cr, 0, 0, 22, 22);
+    cairo_fill(cr);
+    set_rgb(cr, sw[index].fg);          /* the dots' colour: a stripe across the middle */
+    cairo_rectangle(cr, 4, 8, 14, 6);
     cairo_fill(cr);
     cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 0.8);
     cairo_set_line_width(cr, 1);
@@ -348,9 +355,9 @@ static void fill_colours(Vid *v)
     for (index = 0; index < NSWATCH; index++) {
         char buf[160];
         if (index < n)
-            g_snprintf(buf, sizeof buf, "%-14s v%d %-11s #%06X  %d rows, %ld cells",
-                       sw[index].value == 0 ? sw[index].palette_name : "", sw[index].value,
-                       sw[index].name, sw[index].rgb & 0xFFFFFF, sw[index].rows, sw[index].cells);
+            g_snprintf(buf, sizeof buf, "%2d %-13s fg #%06X  bg #%06X  %ld cells", sw[index].nibble,
+                       sw[index].name, sw[index].fg & 0xFFFFFF, sw[index].bg & 0xFFFFFF,
+                       sw[index].cells);
         else
             g_snprintf(buf, sizeof buf, "-");
         gtk_label_set_text(v->swatch_lbl[index], buf);
@@ -380,7 +387,7 @@ static void fill_section(Vid *v, int sec)
     switch (sec) {
     case OSIVID_S_REGISTERS: fill_regs(v); break;
     case OSIVID_S_COLOURS: fill_colours(v); break;
-    case OSIVID_S_LINES: fill_lines(v); break;
+    case OSIVID_S_ROWS: fill_rows(v); break;
     case OSIVID_S_WRITES: fill_writes(v); break;
     case OSIVID_S_TIMING: fill_timing(v); break;
     default: update_pixel_section(v); break;
@@ -403,7 +410,7 @@ static void refresh_view(Vid *v, unsigned what)
     if (what & OSIVID_TAB_TABLES) {
         gtk_label_set_text(v->status, osivid_tab_status(v->tab));
         fill_section(v, gtk_notebook_get_current_page(v->sections));
-        if (gtk_notebook_get_current_page(v->sections) != OSIVID_S_PIXEL)
+        if (gtk_notebook_get_current_page(v->sections) != OSIVID_S_CELL)
             update_pixel_section(v);    /* the Break on writes buttons follow the cell */
     }
 }
@@ -515,7 +522,7 @@ static void on_write_filter(GtkCheckButton *b, gpointer ud)
     if (v->wf_sync) return;
     f.this_frame = gtk_check_button_get_active(v->wf[0]);
     f.changes_only = gtk_check_button_get_active(v->wf[1]);
-    f.palette_cols = gtk_check_button_get_active(v->wf[2]);
+    f.colour_only = gtk_check_button_get_active(v->wf[2]);
     f.inspected_cell = gtk_check_button_get_active(v->wf[3]);
     f.inspected_row = gtk_check_button_get_active(v->wf[4]);
     osivid_tab_set_write_filter(v->tab, &f);
@@ -543,7 +550,7 @@ static void on_destroy(GtkWidget *w, gpointer ud)
     (void)w;
     osivid_tab_free(v->tab);
     g_free(v->regs_sig);
-    g_free(v->lines_sig);
+    g_free(v->rows_sig);
     g_free(v->writes_sig);
     g_free(v);
 }
@@ -574,11 +581,12 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     const osivid_overlay_info *od;
     const int *zv;
     const char *views[OSIVID_V_COUNT + 1], *zlabels[24];
-    static const char *const wf_text[5] = { "This frame", "Changes only", "Palette columns",
+    static const char *const wf_text[5] = { "This frame", "Changes only", "Colour memory only",
                                             "Inspected cell", "Inspected row" };
     char zbuf[24][8];
     int n, nz, i;
 
+    v->dbg = dbg;
     v->tab = osivid_tab_new(dbg);
 
     root = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -592,11 +600,12 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     views[OSIVID_V_COUNT] = NULL;
     v->view = GTK_DROP_DOWN(gtk_drop_down_new_from_strings(views));
     gtk_widget_set_tooltip_text(GTK_WIDGET(v->view),
-        "Display: the last frame the console finished, as the television shows it.\n"
-        "Decoded: the whole VRAM, hidden cells hatched, each row in its palette.\n"
-        "Beam: what a CRT shows: rows the beam has passed are this frame's, the rest last frame's.\n"
-        "Values: the whole VRAM's raw 0-3 values as flat false colours.\n"
-        "Live: the VRAM as it is now, drawn like Display.");
+        "Display: the visible area of the last finished frame.\n"
+        "Raster: the whole 512 x 256 the board scans, the visible area outlined.\n"
+        "Beam: lines the beam has passed are this frame's, the rest last frame's, dimmed.\n"
+        "Cells: the screen memory as character codes.\n"
+        "Colours: the 630's colour memory as swatches.\n"
+        "Charset: the 256 glyphs.");
     zv = osivid_zooms(&nz);
     if (nz > 23) nz = 23;
     for (i = 0; i < nz; i++) {
@@ -628,7 +637,7 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     gtk_box_append(GTK_BOX(bar), ovbtn);
 
     brk = gtk_button_new_with_label("Break on writes");
-    gtk_widget_set_tooltip_text(brk, "Break when the CPU writes the inspected VRAM cell");
+    gtk_widget_set_tooltip_text(brk, "Break when the CPU writes the inspected screen cell");
     v->brk_top = brk;
     g_signal_connect(brk, "clicked", G_CALLBACK(on_break), v);
     gtk_box_append(GTK_BOX(bar), brk);
@@ -669,7 +678,7 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     v->sections = GTK_NOTEBOOK(right);
     gtk_widget_set_size_request(right, 500, -1);
 
-    /* Pixel */
+    /* Cell */
     box = padded_box();
     v->pixel_text = GTK_LABEL(mono_label());
     gtk_label_set_wrap(v->pixel_text, TRUE);
@@ -692,13 +701,13 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
-    gtk_notebook_append_page(v->sections, scroll, gtk_label_new(osivid_section_name(OSIVID_S_PIXEL)));
+    gtk_notebook_append_page(v->sections, scroll, gtk_label_new(osivid_section_name(OSIVID_S_CELL)));
 
     /* Registers */
     scroll = table_view(&v->regs_text, TRUE);
     gtk_notebook_append_page(v->sections, scroll, gtk_label_new(osivid_section_name(OSIVID_S_REGISTERS)));
 
-    /* Colours: the four palettes of four */
+    /* Colours: the 630's sixteen nibbles */
     box = padded_box();
     grid = gtk_grid_new();
     gtk_grid_set_column_spacing(GTK_GRID(grid), 8);
@@ -719,12 +728,12 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), box);
     gtk_notebook_append_page(v->sections, scroll, gtk_label_new(osivid_section_name(OSIVID_S_COLOURS)));
 
-    /* Lines */
-    scroll = table_view(&v->lines_text, FALSE);
+    /* Rows */
+    scroll = table_view(&v->rows_text, FALSE);
     click = gtk_gesture_click_new();
     g_signal_connect(click, "pressed", G_CALLBACK(on_table_click), v);
-    gtk_widget_add_controller(GTK_WIDGET(v->lines_text), GTK_EVENT_CONTROLLER(click));
-    gtk_notebook_append_page(v->sections, scroll, gtk_label_new(osivid_section_name(OSIVID_S_LINES)));
+    gtk_widget_add_controller(GTK_WIDGET(v->rows_text), GTK_EVENT_CONTROLLER(click));
+    gtk_notebook_append_page(v->sections, scroll, gtk_label_new(osivid_section_name(OSIVID_S_ROWS)));
 
     /* Writes: the filter over the log */
     box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -780,7 +789,7 @@ GtkWidget *dbg_video_new(osidebug *dbg)
     osivid_tab_write_filter(v->tab, &wfilter);
     gtk_check_button_set_active(v->wf[0], wfilter.this_frame != 0);
     gtk_check_button_set_active(v->wf[1], wfilter.changes_only != 0);
-    gtk_check_button_set_active(v->wf[2], wfilter.palette_cols != 0);
+    gtk_check_button_set_active(v->wf[2], wfilter.colour_only != 0);
     gtk_check_button_set_active(v->wf[3], wfilter.inspected_cell != 0);
     gtk_check_button_set_active(v->wf[4], wfilter.inspected_row != 0);
     gtk_notebook_set_current_page(v->sections, osivid_tab_env_section(v->tab));

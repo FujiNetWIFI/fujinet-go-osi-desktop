@@ -13,8 +13,8 @@
 
 G_BEGIN_DECLS
 
-/* Shows the preferences dialog. The right stick, the volume, the aspect and
- * smooth scaling apply live; the machine, the BIOS and the host options
+/* Shows the preferences dialog. The volume, the aspect, smooth scaling and the
+ * key mode apply live; the machine, the card and the host options
  * (FujiNet, audio, gamepads) are read when the machine powers up, so the
  * dialog power-cycles the session on close if one of those changed. */
 void osi_prefs_show(OsiWindow *parent, osisession *session,

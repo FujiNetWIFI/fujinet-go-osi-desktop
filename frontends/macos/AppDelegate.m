@@ -1,6 +1,12 @@
 /*
  * OsiAppDelegate -- the window, the menu bar and the session's lifetime.
  *
+ * Keys: every key goes to osisession_key_event with the unshifted keysym of
+ * its position, the character it typed and the modifiers; Control is the C1P's
+ * CTRL key (OSI_MOD_CTRL) and is never part of an app shortcut. The app's own
+ * shortcuts are Command ones, which the menus take before a key reaches the
+ * view, plus F1, F9, F11 and F12 (handleAppKey:).
+ *
  * Written to the family's AppKit pattern; built and verified on CI only (no
  * Apple toolchain here).
  *
@@ -36,6 +42,9 @@
  * picture. */
 #define TOAST_SECONDS 3.0
 
+#define STATUS_H 22.0           /* the status bar under the picture */
+#define STATUS_RIGHT_W 380.0    /* its right-hand part */
+
 static NSString *nsstr(const char *s)
 {
     NSString *r = s ? [NSString stringWithUTF8String:s] : nil;
@@ -63,11 +72,25 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 @property (nonatomic, weak) OsiAppDelegate *owner;
 @end
 
-@interface OsiAppDelegate () <OsiSettingsDelegate, NSAlertDelegate>
+/* The strip under the picture: the window's own colour and a hairline. */
+@interface OsiStatusBarView : NSView
+@end
+
+@implementation OsiStatusBarView
+- (void)drawRect:(NSRect)dirty
+{
+    (void)dirty;
+    [[NSColor windowBackgroundColor] setFill];
+    NSRectFill([self bounds]);
+    [[NSColor separatorColor] setFill];
+    NSRectFill(NSMakeRect(0, NSMaxY([self bounds]) - 1.0, [self bounds].size.width, 1.0));
+}
+@end
+
+@interface OsiAppDelegate () <OsiSettingsDelegate, NSMenuItemValidation>
 - (void)runSysaction:(int)sa;
 - (void)loadMediaPaths:(NSArray<NSString *> *)paths;
-- (BOOL)handleAppKey:(uint32_t)keysym;
-- (void)importRomsFromPanel:(BOOL)folder;
+- (BOOL)handleAppKey:(uint32_t)keysym repeat:(BOOL)repeat;
 @end
 
 @implementation OsiContentView
@@ -76,21 +99,24 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 
 - (void)keyDown:(NSEvent *)e
 {
-    if ([e isARepeat]) return;
+    const NSEventModifierFlags flags = [e modifierFlags];
     /* Cmd shortcuts are the menus'. One no menu claims still arrives here,
      * but AppKit sends no keyUp while Command is down, so forwarding it
      * would leave the machine holding the key. */
-    if ([e modifierFlags] & NSEventModifierFlagCommand) return;
+    if (flags & NSEventModifierFlagCommand) return;
     const uint32_t ks = OsiKeysymFromEvent(e);
     if (!ks) return;
-    if ([self.owner handleAppKey:ks]) return;
-    osisession_key(self.session, ks, 1);
+    const BOOL repeat = [e isARepeat];
+    if ([self.owner handleAppKey:ks repeat:repeat]) return;
+    osisession_key_event(self.session, ks, OsiUnicodeFromEvent(e), 1, OsiModsFromFlags(flags), repeat ? 1 : 0);
 }
 
 - (void)keyUp:(NSEvent *)e
 {
     const uint32_t ks = OsiKeysymFromEvent(e);
-    if (ks) osisession_key(self.session, ks, 0);
+    if (ks)
+        osisession_key_event(self.session, ks, OsiUnicodeFromEvent(e), 0,
+                             OsiModsFromFlags([e modifierFlags]), 0);
 }
 
 /* Modifier keys arrive as flagsChanged, not keyDown/keyUp; a binding moved
@@ -99,7 +125,8 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 {
     int down = 0;
     const uint32_t ks = OsiKeysymFromFlagsChange(e, &down);
-    if (ks) osisession_key(self.session, ks, down);
+    if (ks)
+        osisession_key_event(self.session, ks, 0, down, OsiModsFromFlags([e modifierFlags]), 0);
 }
 
 - (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender
@@ -133,6 +160,13 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     NSTimer *_statusTimer;
     NSTimer *_sysactTimer;
 
+    /* the status bar */
+    OsiStatusBarView *_statusBar;
+    NSTextField *_statusLeft;
+    NSTextField *_statusRight;
+    NSString *_statusLeftShown;
+    NSString *_statusRightShown;
+
     /* the transient message over the picture */
     NSTextField *_toast;
     unsigned _toastGeneration;
@@ -140,10 +174,8 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 
     NSMenuItem *_aspectItem;
     NSMenuItem *_smoothItem;
-    int _machine;                /* the machine the console was started as */
-
-    BOOL _needsBiosShown;        /* the "Needs BIOS" alert, once per occurrence */
-    NSString *_refusedCart;      /* a game refused for want of the BIOS: opened again after the import */
+    NSMenuItem *_typingItem;
+    NSMenuItem *_positionalItem;
 
     /* an open panel with an "All files" choice, while it runs */
     NSOpenPanel *_panel;
@@ -181,12 +213,12 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
      * another, and Game Mode (Info.plist) asks the system to favour it. */
     _activity = [[NSProcessInfo processInfo]
         beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
-                          reason:@"Emulating a Fairchild Channel F"];
+                          reason:@"Emulating an Ohio Scientific Challenger 1P"];
 
-    /* The 204x232 picture at the TV's 4:3: 699x524 is a comfortable first
-     * window on any Mac. */
+    /* 640x480 for the picture (a 4:3 TV shows the area at this shape), and a
+     * status bar under it. */
     _window = [[NSWindow alloc]
-        initWithContentRect:NSMakeRect(0, 0, 699, 524)
+        initWithContentRect:NSMakeRect(0, 0, 640, 480 + STATUS_H)
                   styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
                     backing:NSBackingStoreBuffered
@@ -196,6 +228,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
      * a second time: the window is kept, and closing it quits (below) */
     [_window setReleasedWhenClosed:NO];
     [_window setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+    [_window setContentMinSize:NSMakeSize(320, 240 + STATUS_H)];
     [_window center];
 
     _content = [[OsiContentView alloc] initWithFrame:[[_window contentView] bounds]];
@@ -207,13 +240,34 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
      * in the order they were added */
     [_content setWantsLayer:YES];
 
+    const NSRect cb = [_content bounds];
     _display = [[OsiDisplayView alloc] initWithSession:_session];
-    [_display setFrame:[_content bounds]];
+    [_display setFrame:NSMakeRect(0, STATUS_H, cb.size.width, cb.size.height - STATUS_H)];
     [_display setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    _machine = [self machineSetting];
-    [_display setMachine:_machine squarePixels:osisession_get_int(_session, "aspect", 0) != 0];
+    [self applyDisplayShape];
     [_display setSmooth:osisession_get_int(_session, "smooth", 0) != 0];
     [_content addSubview:_display];
+
+    /* The status bar: the FujiNet link and the card's status on the left; the
+     * keyboard, tape and paste on the right. */
+    _statusBar = [[OsiStatusBarView alloc] initWithFrame:NSMakeRect(0, 0, cb.size.width, STATUS_H)];
+    [_statusBar setAutoresizingMask:NSViewWidthSizable | NSViewMaxYMargin];
+    const CGFloat leftW = cb.size.width - STATUS_RIGHT_W - 12;
+    _statusLeft = [NSTextField labelWithString:@""];
+    _statusLeft.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    _statusLeft.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_statusLeft setFrame:NSMakeRect(8, 2, leftW > 40 ? leftW : 40, 16)];
+    [_statusLeft setAutoresizingMask:NSViewWidthSizable];
+    [_statusBar addSubview:_statusLeft];
+    _statusRight = [NSTextField labelWithString:@""];
+    _statusRight.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
+    _statusRight.alignment = NSTextAlignmentRight;
+    _statusRight.textColor = NSColor.secondaryLabelColor;
+    _statusRight.lineBreakMode = NSLineBreakByTruncatingHead;
+    [_statusRight setFrame:NSMakeRect(cb.size.width - STATUS_RIGHT_W - 8, 2, STATUS_RIGHT_W, 16)];
+    [_statusRight setAutoresizingMask:NSViewMinXMargin];
+    [_statusBar addSubview:_statusRight];
+    [_content addSubview:_statusBar];
 
     /* The toast: a label over the top of the picture that fades. */
     _toast = [NSTextField labelWithString:@""];
@@ -223,7 +277,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     _toast.backgroundColor = [NSColor colorWithWhite:0.0 alpha:0.7];
     _toast.alignment = NSTextAlignmentCenter;
     _toast.alphaValue = 0.0;
-    [_toast setFrame:NSMakeRect(0, [_content bounds].size.height - 34, [_content bounds].size.width, 26)];
+    [_toast setFrame:NSMakeRect(0, cb.size.height - 34, cb.size.width, 26)];
     [_toast setAutoresizingMask:NSViewWidthSizable | NSViewMinYMargin];
     [_content addSubview:_toast];
 
@@ -238,11 +292,12 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     __weak OsiAppDelegate *weakSelf = self;
     _controllers = [[OsiControllersWindow alloc] initWithSession:_session
                                                         appKeys:^BOOL(uint32_t ks) {
-        return [weakSelf handleAppKey:ks];
+        return [weakSelf handleAppKey:ks repeat:NO];
     }];
 
     /* A file from the command line or from Finder is routed as a drop is: it
-     * waits for the machine to be up, then a cartridge boots, anything else goes to the SD folder. */
+     * waits for the machine to be up, then a disk goes to the SD folder, a
+     * tape plays. */
     NSString *media = _pendingMedia;
     if (!media && _mediaPath)
         media = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:_mediaPath
@@ -252,11 +307,10 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     osisession_start_opts opts;
     osisession_default_opts(_session, &opts);
     const BOOL started = osisession_start(_session, &opts) == 0;
-    _machine = opts.machine;
     [self applyDisplayShape];
     _launched = YES;
     _toastGeneration = osisession_gamepad_generation(_session);
-    if (!started) [self reportRefusal:[self lastError] title:@"Could not start"];
+    if (!started) [self alert:@"Could not start" text:[self lastError]];
     if (media) [self loadMediaPaths:@[media]];
 
     /* The family's launch hooks, for when the app misbehaves before a menu
@@ -272,31 +326,25 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
                              NSWindowDidDeminiaturizeNotification, NSApplicationDidHideNotification,
                              NSApplicationDidUnhideNotification])
         [nc addObserver:self selector:@selector(visibilityChanged:) name:name object:nil];
-    [self updateTitle];
+    [self updateStatus];
     [self updateTimers];
 }
 
-/* The machine the settings name (what the next power cycle starts). */
-- (int)machineSetting
-{
-    const int m = osisession_get_int(_session, "machine", OSI_MACHINE_OSI);
-    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_OSI;
-}
-
-/* The picture's shape: the running machine's, at the chosen aspect. */
+/* The picture's shape: the display area the settings name, at the chosen
+ * aspect. Called again after every start, which may have changed the area. */
 - (void)applyDisplayShape
 {
-    [_display setMachine:_machine squarePixels:osisession_get_int(_session, "aspect", 0) != 0];
+    int area = osisession_get_int(_session, "display_area", OSI_AREA_TV);
+    if (area < 0 || area >= OSI_AREA_COUNT) area = OSI_AREA_TV;
+    [_display setArea:area squarePixels:osisession_get_int(_session, "aspect", 0) != 0];
 }
 
 /* What the 10 Hz timer does: system actions the gamepad thread resolved (it
- * cannot touch AppKit), the machine asking for the BIOS, and gamepads coming
- * and going. */
+ * cannot touch AppKit), and gamepads coming and going. */
 - (void)sysactTick
 {
     int sa;
     while (osisession_sysaction_take(_session, &sa)) [self runSysaction:sa];
-    [self checkMissing];
     const unsigned gen = osisession_gamepad_generation(_session);
     if (gen != _toastGeneration) {
         _toastGeneration = gen;
@@ -319,13 +367,13 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     const BOOL want = _launched && [self windowCanBeSeen:_window];
     if (want && !_sysactTimer) {
         __weak OsiAppDelegate *weakSelf = self;
-        _statusTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES
-            block:^(NSTimer *t) { (void)t; [weakSelf updateTitle]; }];
-        _statusTimer.tolerance = 0.5;
+        _statusTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES
+            block:^(NSTimer *t) { (void)t; [weakSelf updateStatus]; }];
+        _statusTimer.tolerance = 0.1;
         _sysactTimer = [NSTimer scheduledTimerWithTimeInterval:0.1 repeats:YES
             block:^(NSTimer *t) { (void)t; [weakSelf sysactTick]; }];
         _sysactTimer.tolerance = 0.05;
-        [self updateTitle];
+        [self updateStatus];
         [self sysactTick];
     } else if (!want && _sysactTimer) {
         [_statusTimer invalidate];
@@ -359,75 +407,24 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     });
 }
 
-/* A refusal (power-up or load): the session's message says why. */
-- (void)reportRefusal:(NSString *)why title:(NSString *)title
+/* A power cycle with the settings as they are now (Machine > Power Cycle, the
+ * bound key, Preferences closing with a machine option changed). */
+- (BOOL)powerCycle
 {
-    [self alert:title text:why];
-}
-
-/* ---- what the machine is missing ----------------------------------------------------- */
-
-/* The BIOS: a game was refused, or a FujiNet app called a routine the
- * stand-in lacks and the console is parked. Said once, as a sheet on the
- * machine's window, until a power cycle (or the import) clears it and
- * something trips it again. */
-- (void)checkMissing
-{
-    if (!osisession_needs_bios(_session)) {
-        if (_needsBiosShown) {
-            _needsBiosShown = NO;
-            OsiSetHelpContext(_window, @"main");
-        }
-        return;
-    }
-    OsiSetHelpContext(_window, @"nobios");
-    if (_needsBiosShown) return;
-    _needsBiosShown = YES;
-    char why[256];
-    why[0] = '\0';
-    osisession_missing_reason(_session, why, (int)sizeof why);
-    [self askForBios:nsstr(why)];
-}
-
-/* The alert: Import BIOS… picks the files (and opens the refused cartridge
- * again, or power-cycles), Not Now leaves it. Its Help button opens the
- * nobios topic. */
-- (void)askForBios:(NSString *)reason
-{
-    /* the BIOS switched off in Settings: importing would not change that */
-    const BOOL canImport = ![reason containsString:@"switched off"];
-    NSAlert *a = [[NSAlert alloc] init];
-    a.messageText = @"Needs BIOS";
-    a.informativeText = reason.length ? reason
-        : @"This needs the console's own BIOS, which the app does not include. CONFIG and the "
-           @"FujiNet apps run without it.";
-    if (canImport) {
-        [a addButtonWithTitle:@"Import BIOS…"];
-        [a addButtonWithTitle:@"Not Now"];
-    } else {
-        [a addButtonWithTitle:@"OK"];
-    }
-    a.showsHelp = YES;
-    a.delegate = self;
-    [a beginSheetModalForWindow:_window completionHandler:^(NSModalResponse r) {
-        if (!canImport || r != NSAlertFirstButtonReturn) return;
-        dispatch_async(dispatch_get_main_queue(), ^{ [self importRomsFromPanel:NO]; });
-    }];
-}
-
-- (BOOL)alertShowHelp:(NSAlert *)alert
-{
-    (void)alert;
-    [[OsiHelpWindow shared] showAt:@"nobios"];
-    return YES;
+    const BOOL ok = osisession_restart(_session) == 0;
+    if (!ok) [self alert:@"Could not start" text:[self lastError]];
+    /* the display area may have changed with it */
+    [self applyDisplayShape];
+    [_controllers refresh];
+    [self updateStatus];
+    return ok;
 }
 
 - (void)runSysaction:(int)sa
 {
     switch (sa) {
-    case OSI_SYSACT_RESET_CONFIG:
-        _refusedCart = nil;
-        osisession_sysaction(_session, sa);
+    case OSI_SYSACT_POWER_CYCLE:
+        [self powerCycle];
         break;
     case OSI_SYSACT_DEBUG_STOP:
         /* the debugger window attaches, which stops the machine */
@@ -435,41 +432,75 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
         break;
     default: break;
     }
-    [self updateTitle];
+    [self updateStatus];
 }
 
-/* F9, F11 and F12 are the app's, not bindable; then a key bound to a system
- * action. YES when taken. */
-- (BOOL)handleAppKey:(uint32_t)ks
+/* F1, F9, F11 and F12 are the app's, not bindable; then a key bound to a
+ * system action. YES when taken. */
+- (BOOL)handleAppKey:(uint32_t)ks repeat:(BOOL)repeat
 {
-    if (ks == OSI_KEYSYM_F9) { [_controllers toggle]; return YES; }
-    if (ks == OSI_KEYSYM_F11) { [_window toggleFullScreen:nil]; return YES; }
-    if (ks == OSI_KEYSYM_F12) { [OsiDebuggerWindow toggleForSession:_session]; return YES; }
-    const int sa = osisession_key_sysaction(_session, ks);
-    if (sa >= 0) { [self runSysaction:sa]; return YES; }
-    return NO;
+    const BOOL own = ks == OSI_KEYSYM_F1 || ks == OSI_KEYSYM_F9 || ks == OSI_KEYSYM_F11 ||
+                     ks == OSI_KEYSYM_F12;
+    const int sa = own ? -1 : osisession_key_sysaction(_session, ks);
+    if (!own && sa < 0) return NO;
+    if (repeat) return YES;                  /* taken, and not again */
+    if (ks == OSI_KEYSYM_F1) [self openHelp:nil];
+    else if (ks == OSI_KEYSYM_F9) [_controllers toggle];
+    else if (ks == OSI_KEYSYM_F11) [_window toggleFullScreen:nil];
+    else if (ks == OSI_KEYSYM_F12) [OsiDebuggerWindow toggleForSession:_session];
+    else [self runSysaction:sa];
+    return YES;
 }
 
-- (void)updateTitle
+/* The status bar: the FujiNet link dot and the card's status on the left;
+ * SHIFT LOCK, the key mode, the tape and the paste on the right. */
+- (void)updateStatus
 {
-    NSString *state;
-    char st[160];
+    NSMutableAttributedString *left = [[NSMutableAttributedString alloc] init];
+    NSMutableArray<NSString *> *right = [NSMutableArray array];
+    NSDictionary *plain = @{ NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize],
+                             NSForegroundColorAttributeName: NSColor.labelColor };
     if (!osisession_is_running(_session)) {
-        state = @"stopped";
+        [left appendAttributedString:[[NSAttributedString alloc] initWithString:@"Stopped" attributes:plain]];
     } else {
-        osisession_cart_status(_session, st, sizeof st);
-        /* the status dot: filled while the cartridge's link to FujiNet is up */
-        const int linkUp = osisession_cart_link_up(_session);
-        state = [NSString stringWithFormat:@"%@FujiNet: %s",
-                 linkUp > 0 ? @"● " : (linkUp == 0 ? @"○ " : @""), st];
-        const char *cart = osisession_cart_path(_session);
-        if (cart && cart[0])
-            state = [NSString stringWithFormat:@"%@ — %@", [nsstr(cart) lastPathComponent], state];
-        if (osisession_is_paused(_session)) state = [state stringByAppendingString:@" — Paused"];
+        const int linkUp = osisession_card_link_up(_session);
+        if (linkUp >= 0) {
+            NSDictionary *dot = @{ NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize],
+                                   NSForegroundColorAttributeName:
+                                       linkUp > 0 ? NSColor.systemGreenColor : NSColor.secondaryLabelColor };
+            [left appendAttributedString:[[NSAttributedString alloc]
+                initWithString:(linkUp > 0 ? @"● " : @"○ ") attributes:dot]];
+        }
+        char st[160];
+        st[0] = '\0';
+        osisession_card_status(_session, st, (int)sizeof st);
+        [left appendAttributedString:[[NSAttributedString alloc]
+            initWithString:[NSString stringWithFormat:@"FujiNet: %s", st] attributes:plain]];
+        if (osisession_is_paused(_session)) [right addObject:@"Paused"];
+        if (osisession_shift_lock(_session)) [right addObject:@"SHIFT LOCK"];
+        [right addObject:osisession_key_mode(_session) == OSI_KEYMODE_POSITIONAL
+            ? @"Positional keys" : @"Typing keys"];
+        osi_tape_state tape;
+        memset(&tape, 0, sizeof tape);
+        osisession_tape_state(_session, &tape);
+        if (tape.playing)
+            [right addObject:[NSString stringWithFormat:@"Tape: playing %u/%u", tape.pos, tape.len]];
+        else if (tape.recording)
+            [right addObject:[NSString stringWithFormat:@"Tape: recording %u bytes", tape.recorded]];
+        const int pending = osisession_paste_pending(_session);
+        if (pending > 0) [right addObject:[NSString stringWithFormat:@"Paste: %d left", pending]];
     }
-    /* The title bar is the status bar here: an AppKit window has no natural
-     * place for one, and a floating HUD over the picture would be worse. */
-    NSString *title = [NSString stringWithFormat:@"%@ — %@", APP_TITLE, state];
+    /* set only on a change: a label that is rewritten flickers and drops a selection */
+    if (![_statusLeftShown isEqualToString:[left string]]) {
+        _statusLeftShown = [left string];
+        _statusLeft.attributedStringValue = left;
+    }
+    NSString *rtext = [right componentsJoinedByString:@"  ·  "];
+    if (![_statusRightShown isEqualToString:rtext]) {
+        _statusRightShown = rtext;
+        _statusRight.stringValue = rtext;
+    }
+    NSString *title = osisession_is_paused(_session) ? APP_TITLE @" — Paused" : APP_TITLE;
     if (![[_window title] isEqualToString:title]) [_window setTitle:title];
 }
 
@@ -523,11 +554,30 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 
 /* ---- menu ------------------------------------------------------------------------- */
 
+/* A menu item with a Command-based equivalent (mods are added to Command), or
+ * none (key @""). Control is never used: it is the C1P's CTRL key. */
 - (NSMenuItem *)item:(NSMenu *)menu title:(NSString *)title action:(SEL)sel key:(NSString *)key
+                mods:(NSEventModifierFlags)mods
 {
     NSMenuItem *it = [menu addItemWithTitle:title action:sel keyEquivalent:key];
+    if ([key length]) [it setKeyEquivalentModifierMask:NSEventModifierFlagCommand | mods];
     [it setTarget:self];
     return it;
+}
+
+- (NSMenuItem *)item:(NSMenu *)menu title:(NSString *)title action:(SEL)sel key:(NSString *)key
+{
+    return [self item:menu title:title action:sel key:key mods:0];
+}
+
+/* A top-level menu, added to the bar. */
+- (NSMenu *)submenu:(NSString *)title of:(NSMenu *)bar
+{
+    NSMenuItem *holder = [[NSMenuItem alloc] init];
+    NSMenu *m = [[NSMenu alloc] initWithTitle:title];
+    [holder setSubmenu:m];
+    [bar addItem:holder];
+    return m;
 }
 
 - (void)buildMenu
@@ -538,7 +588,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     NSMenu *appMenu = [[NSMenu alloc] init];
     [self item:appMenu title:@"About " APP_TITLE action:@selector(showAbout:) key:@""];
     [appMenu addItem:[NSMenuItem separatorItem]];
-    [self item:appMenu title:@"Settings…" action:@selector(showSettings:) key:@","];
+    [self item:appMenu title:@"Preferences…" action:@selector(showSettings:) key:@","];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Hide " APP_TITLE action:@selector(hide:) keyEquivalent:@"h"];
     NSMenuItem *others = [appMenu addItemWithTitle:@"Hide Others"
@@ -550,67 +600,73 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     [appItem setSubmenu:appMenu];
     [bar addItem:appItem];
 
-    NSMenuItem *machineItem = [[NSMenuItem alloc] init];
-    NSMenu *machine = [[NSMenu alloc] initWithTitle:@"Machine"];
-    [self item:machine title:@"Open Cartridge…" action:@selector(openCart:) key:@"o"];
-    [self item:machine title:@"Eject Cartridge" action:@selector(ejectCart:) key:@""];
-    [self item:machine title:@"Import Cartridge to SD…" action:@selector(importToSd:) key:@""];
-    [self item:machine title:@"Open SD Folder" action:@selector(openSdFolder:) key:@""];
-    [machine addItem:[NSMenuItem separatorItem]];
-    [self item:machine title:@"Import BIOS…" action:@selector(importBios:) key:@""];
-    [self item:machine title:@"Import BIOS from a Folder…" action:@selector(importBiosFolder:) key:@""];
+    /* File */
+    NSMenu *file = [self submenu:@"File" of:bar];
+    [self item:file title:@"Import Disk to SD…" action:@selector(importToSd:) key:@"i"
+          mods:NSEventModifierFlagShift];
+    [self item:file title:@"Open SD Folder" action:@selector(openSdFolder:) key:@""];
+    [file addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *tapeItem = [file addItemWithTitle:@"Cassette" action:nil keyEquivalent:@""];
+    NSMenu *tape = [[NSMenu alloc] initWithTitle:@"Cassette"];
+    [self item:tape title:@"Play Tape…" action:@selector(tapePlay:) key:@""];
+    [self item:tape title:@"Record" action:@selector(tapeRecord:) key:@""];
+    [self item:tape title:@"Stop" action:@selector(tapeStop:) key:@""];
+    [self item:tape title:@"Save Recording…" action:@selector(tapeSave:) key:@""];
+    [tapeItem setSubmenu:tape];
+
+    /* Edit */
+    NSMenu *edit = [self submenu:@"Edit" of:bar];
+    /* copy: and paste: with no target: a text field or the debugger's text in
+     * front gets the Command-C and Command-V first; the machine's window,
+     * having no text, passes them on to this delegate. */
+    [[self item:edit title:@"Copy Screen Text" action:@selector(copy:) key:@"c"] setTarget:nil];
+    [[self item:edit title:@"Paste" action:@selector(paste:) key:@"v"] setTarget:nil];
+    [self item:edit title:@"Cancel Paste" action:@selector(cancelPaste:) key:@""];
+
+    /* Machine */
+    NSMenu *machine = [self submenu:@"Machine" of:bar];
+    [self item:machine title:@"Break" action:@selector(breakKey:) key:@""];
+    [self item:machine title:@"Power Cycle" action:@selector(powerCycleItem:) key:@"r"
+          mods:NSEventModifierFlagShift];
     [machine addItem:[NSMenuItem separatorItem]];
     [self item:machine title:@"Pause" action:@selector(togglePause:) key:@""];
-    /* F1 and Escape are bindings (the console's RESET key, Reset to CONFIG),
-     * not key equivalents: a menu equivalent would take the key before the
-     * bindings table sees it and could not be remapped. The titles name
-     * whatever key is bound now (see validateMenuItem:). */
-    [self item:machine title:@"Reset" action:@selector(resetConsole:) key:@""];
-    [self item:machine title:@"Reset to CONFIG" action:@selector(resetConfig:) key:@"r"];
-    [machineItem setSubmenu:machine];
-    [bar addItem:machineItem];
+    [self item:machine title:@"SHIFT LOCK" action:@selector(toggleShiftLock:) key:@""];
+    [machine addItem:[NSMenuItem separatorItem]];
+    _typingItem = [self item:machine title:@"Typing Keys" action:@selector(keyModeTyping:) key:@""];
+    _positionalItem = [self item:machine title:@"Positional Keys" action:@selector(keyModePositional:) key:@""];
 
-    NSMenuItem *viewItem = [[NSMenuItem alloc] init];
-    NSMenu *view = [[NSMenu alloc] initWithTitle:@"View"];
+    /* View */
+    NSMenu *view = [self submenu:@"View" of:bar];
     [self item:view title:@"Controllers (F9)" action:@selector(toggleControllers:) key:@"j"];
     [self item:view title:@"Debugger (F12)" action:@selector(toggleDebugger:) key:@"d"];
     [view addItem:[NSMenuItem separatorItem]];
-    _aspectItem = [self item:view title:@"TV Aspect" action:@selector(toggleAspect:) key:@""];
+    _aspectItem = [self item:view title:@"TV Shape" action:@selector(toggleAspect:) key:@""];
     [_aspectItem setState:(osisession_get_int(_session, "aspect", 0) == 0 ? NSControlStateValueOn : NSControlStateValueOff)];
     _smoothItem = [self item:view title:@"Smooth Scaling" action:@selector(toggleSmooth:) key:@""];
     [_smoothItem setState:(osisession_get_int(_session, "smooth", 0) ? NSControlStateValueOn : NSControlStateValueOff)];
-    /* F11 toggles it too, from the machine's window (see OsiContentView). */
-    NSMenuItem *fs = [view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"];
-    [fs setKeyEquivalentModifierMask:NSEventModifierFlagControl | NSEventModifierFlagCommand];
-    [viewItem setSubmenu:view];
-    [bar addItem:viewItem];
+    /* F11 toggles it too, from the machine's window (handleAppKey:). */
+    [self item:view title:@"Enter Full Screen" action:@selector(toggleFullScreen:) key:@"f"
+          mods:NSEventModifierFlagShift];
 
-    NSMenuItem *fujiItem = [[NSMenuItem alloc] init];
-    NSMenu *fuji = [[NSMenu alloc] initWithTitle:@"FujiNet"];
-    [self item:fuji title:@"FujiNet Web UI" action:@selector(openWebUI:) key:@""];
+    /* FujiNet */
+    NSMenu *fuji = [self submenu:@"FujiNet" of:bar];
+    [self item:fuji title:@"Open Web UI" action:@selector(openWebUI:) key:@""];
     [self item:fuji title:@"Console Log" action:@selector(showFujiNetLog:) key:@""];
-    [fujiItem setSubmenu:fuji];
-    [bar addItem:fujiItem];
+    [self item:fuji title:@"Restart FujiNet" action:@selector(restartFujiNet:) key:@""];
 
     /* Window and Help: AppKit fills these in (the window list, the Help
      * search field) once they are registered as such. */
-    NSMenuItem *windowItem = [[NSMenuItem alloc] init];
-    NSMenu *windows = [[NSMenu alloc] initWithTitle:@"Window"];
+    NSMenu *windows = [self submenu:@"Window" of:bar];
     [windows addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [windows addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
     [windows addItem:[NSMenuItem separatorItem]];
     [windows addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
-    [windowItem setSubmenu:windows];
-    [bar addItem:windowItem];
 
     /* openHelp:, not showHelp: (AppKit's: "Help isn't available") */
-    NSMenuItem *helpItem = [[NSMenuItem alloc] init];
-    NSMenu *help = [[NSMenu alloc] initWithTitle:@"Help"];
-    [self item:help title:APP_TITLE @" Help" action:@selector(openHelp:) key:@"?"];
+    NSMenu *help = [self submenu:@"Help" of:bar];
+    [self item:help title:APP_TITLE @" Help (F1)" action:@selector(openHelp:) key:@"?"];
     [help addItem:[NSMenuItem separatorItem]];
     [self item:help title:@"About " APP_TITLE action:@selector(showAbout:) key:@""];
-    [helpItem setSubmenu:help];
-    [bar addItem:helpItem];
 
     [NSApp setMainMenu:bar];
     [NSApp setWindowsMenu:windows];
@@ -634,16 +690,15 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     (void)sender;
     NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
     para.alignment = NSTextAlignmentCenter;
-    NSString *text = @"Fairchild Channel F with built-in FujiNet\n\n"
+    NSString *text = @"Ohio Scientific Challenger 1P with a built-in FujiNet card\n\n"
                       WEBSITE_URL "\n"
                       "Report issues: " ISSUES_URL "\n\n"
                       "Licensed under the GNU General Public License, version 3 or later "
                       "(GPL-3.0-or-later).\n\n"
-                      "The emulator is MAME's Channel F code -- the Fairchild F3850 (F8) "
-                      "processor (BSD-3-Clause) and the console driver (GPL-2.0+); Juergen "
-                      "Buchmueller, Frank Palazzolo, Sean Riddle and others -- transposed to C. "
-                      "The FujiNet firmware and the cartridge: Thomas Cherryhomes and the "
-                      "FujiNet contributors. No BIOS ships with the app.";
+                      "The machine is the Model 600 board with its 6502, the optional "
+                      "Model 630 and the FujiNet card on J1, after MAME's Ohio Scientific "
+                      "driver. The FujiNet firmware and the card: Thomas Cherryhomes and "
+                      "the FujiNet contributors.";
     NSMutableAttributedString *credits = [[NSMutableAttributedString alloc]
         initWithString:text
             attributes:@{ NSFontAttributeName: [NSFont systemFontOfSize:NSFont.smallSystemFontSize],
@@ -663,63 +718,46 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     }];
 }
 
-/* A game while no BIOS is imported is refused with the reason: the session
- * says so and flags it, and the Needs BIOS alert offers the import; the
- * cartridge is opened again after it. */
-- (void)openCartAtPath:(NSString *)path
-{
-    if (osisession_load_cart(_session, [path fileSystemRepresentation]) != 0) {
-        if (osisession_needs_bios(_session)) {
-            _refusedCart = path;
-            _needsBiosShown = NO;
-            [self checkMissing];
-        } else {
-            _refusedCart = nil;
-            [self reportRefusal:[self lastError] title:@"Could not open"];
-        }
-    } else {
-        _refusedCart = nil;
-    }
-    [self updateTitle];
-}
-
-/* Open, a drop, Finder, the command line: BIOS ROMs and zips of them are
- * imported (together, one report), the first cartridge is opened, anything
- * else goes on FujiNet's SD card. */
+/* Open, a drop, Finder, the command line: a disk image goes to FujiNet's SD
+ * folder, a cassette file plays, anything else goes to the SD folder too
+ * (osisession_import_media decides). The toast says where each went. */
 - (void)loadMediaPaths:(NSArray<NSString *> *)paths
 {
-    NSMutableArray<NSString *> *roms = [NSMutableArray array];
-    NSString *cart = nil;
+    NSMutableArray<NSString *> *said = [NSMutableArray array];
     for (NSString *p in paths) {
         const char *fs = [p fileSystemRepresentation];
-        if (osisession_media_is_rom(fs)) {
-            [roms addObject:p];
-        } else if (!cart && osisession_media_is_cartridge(fs)) {
-            cart = p;
-        } else {
-            char dest[1024];
-            if (osisession_import_media(_session, fs, dest, (int)sizeof dest) != 0) {
-                [self alert:@"Import failed" text:[self lastError]];
-                continue;
-            }
-            [self showToast:[NSString stringWithFormat:@"%@ copied to FujiNet's SD folder. Mount it from CONFIG.",
-                             [nsstr(dest) lastPathComponent]]];
+        char dest[1024];
+        dest[0] = '\0';
+        if (osisession_import_media(_session, fs, dest, (int)sizeof dest) != 0) {
+            [self alert:@"Import failed" text:[self lastError]];
+            continue;
         }
+        NSString *name = [(dest[0] ? nsstr(dest) : p) lastPathComponent];
+        if (osisession_media_is_tape(fs))
+            [said addObject:[NSString stringWithFormat:@"Playing %@ into the cassette port.", name]];
+        else if (osisession_media_is_disk(fs))
+            [said addObject:[NSString stringWithFormat:@"%@ is on the SD card. Mount it from CONFIG.", name]];
+        else
+            [said addObject:[NSString stringWithFormat:@"%@ copied to FujiNet's SD folder.", name]];
     }
-    if ([roms count]) [self importRomPaths:roms];
-    if (cart) [self openCartAtPath:cart];
+    if ([said count] == 1) [self showToast:said[0]];
+    else if ([said count] > 1)
+        [self showToast:[NSString stringWithFormat:@"%lu files imported. Mount disks from CONFIG.",
+                         (unsigned long)[said count]]];
+    [self updateStatus];
 }
 
 /* Runs an open panel as a sheet on the key window (the machine's window if
  * none; a window nobody can see gets the panel alone) and calls done with
- * the chosen path, after the sheet has gone. */
-- (void)runPanel:(NSOpenPanel *)p then:(void (^)(NSString *path))done
+ * the chosen paths, after the sheet has gone. */
+- (void)runPanel:(NSOpenPanel *)p then:(void (^)(NSArray<NSString *> *paths))done
 {
     void (^finish)(NSModalResponse) = ^(NSModalResponse r) {
         self->_panel = nil;
         if (r != NSModalResponseOK) return;
-        NSString *path = [[p URL] path];
-        dispatch_async(dispatch_get_main_queue(), ^{ done(path); });
+        NSMutableArray<NSString *> *paths = [NSMutableArray array];
+        for (NSURL *u in [p URLs]) [paths addObject:[u path]];
+        dispatch_async(dispatch_get_main_queue(), ^{ done(paths); });
     };
     NSWindow *host = [NSApp keyWindow];
     if (!host) host = _window;
@@ -732,12 +770,14 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 /* allName: offer an "All files" choice beside the filter, named so (an
  * accessory: AppKit's panels have no filter menu of their own); nil: the
  * filter alone. helpContext: a Help button in the accessory. */
-- (void)pickFile:(NSString *)title types:(NSArray<NSString *> *)types allFilesBeside:(NSString *)allName
-            help:(NSString *)helpContext then:(void (^)(NSString *path))done
+- (void)pickFiles:(NSString *)title types:(NSArray<NSString *> *)types multiple:(BOOL)multiple
+   allFilesBeside:(NSString *)allName help:(NSString *)helpContext
+             then:(void (^)(NSArray<NSString *> *paths))done
 {
     NSOpenPanel *p = [NSOpenPanel openPanel];
     [p setTitle:title];
     [p setMessage:title];
+    [p setAllowsMultipleSelection:multiple];
     _panelTypes = typesForExtensions(types);
     p.allowedContentTypes = _panelTypes;
     NSMutableArray<NSView *> *acc = [NSMutableArray array];
@@ -768,39 +808,30 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     _panel.allowedContentTypes = sender.indexOfSelectedItem == 0 ? _panelTypes : @[];
 }
 
-/* .bin or .osi, or a zip of one: the cartridge. */
-- (void)pickCartridge:(NSString *)title help:(NSString *)helpContext then:(void (^)(NSString *path))done
-{
-    [self pickFile:title types:@[@"bin", @"osi", @"zip"]
-         allFilesBeside:@"Cartridge images (.bin .osi .zip)" help:helpContext then:done];
-}
-
-- (void)openCart:(id)sender
-{
-    (void)sender;
-    [self pickCartridge:@"Open Cartridge" help:nil then:^(NSString *path) { [self openCartAtPath:path]; }];
-}
-
-- (void)ejectCart:(id)sender
-{
-    (void)sender;
-    _refusedCart = nil;
-    if (osisession_eject(_session) != 0)
-        [self alert:@"Could not eject" text:[self lastError]];
-    [self updateTitle];
-}
-
+/* File > Import Disk to SD…: .65d, .os5 or a zip of one, any number. */
 - (void)importToSd:(id)sender
 {
     (void)sender;
-    [self pickCartridge:@"Import Cartridge to SD" help:@"import-sd" then:^(NSString *path) {
-        char dest[1024];
-        if (osisession_import_cart_to_sd(self->_session, [path fileSystemRepresentation], dest, sizeof dest) != 0) {
-            [self alert:@"Import failed" text:[self lastError]];
-            return;
+    [self pickFiles:@"Import Disk to SD" types:@[@"65d", @"os5", @"zip"] multiple:YES
+     allFilesBeside:@"Disk images (.65d .os5 .zip)" help:@"import-sd"
+               then:^(NSArray<NSString *> *paths) {
+        int done = 0;
+        NSString *last = nil;
+        for (NSString *path in paths) {
+            char dest[1024];
+            dest[0] = '\0';
+            if (osisession_import_disk_to_sd(self->_session, [path fileSystemRepresentation], dest,
+                                             (int)sizeof dest) != 0) {
+                [self alert:@"Import failed" text:[self lastError]];
+                continue;
+            }
+            done++;
+            last = [nsstr(dest) lastPathComponent];
         }
-        [self showToast:[NSString stringWithFormat:@"%@ is on the SD host. Boot it from CONFIG.",
-                         [nsstr(dest) lastPathComponent]]];
+        if (done == 1)
+            [self showToast:[NSString stringWithFormat:@"%@ is on the SD card. Mount it from CONFIG.", last]];
+        else if (done > 1)
+            [self showToast:[NSString stringWithFormat:@"%d disks are on the SD card. Mount them from CONFIG.", done]];
     }];
 }
 
@@ -816,93 +847,143 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:dir isDirectory:YES]];
 }
 
-/* ---- the BIOS ----------------------------------------------------------------------------- */
+/* ---- the cassette ------------------------------------------------------------------------ */
 
-/* Whatever was imported, the session's messages say what happened -- which ROM
- * it was, an unrecognised dump of the right size, the next power cycle. A
- * successful import takes effect at once when something was missing: the
- * cartridge that was refused is opened again, or the console power-cycles
- * (back onto the cartridge in the slot, or CONFIG). */
-- (void)importRomPaths:(NSArray<NSString *> *)paths
+- (void)tapePlay:(id)sender
 {
-    NSMutableArray<NSString *> *log = [NSMutableArray array];
-    int imported = 0;
-    for (NSString *p in paths) {
-        char msg[2048];
-        msg[0] = '\0';
-        const int n = osisession_rom_import(_session, [p fileSystemRepresentation], msg, (int)sizeof msg);
-        if (n > 0) imported += n;
-        if (msg[0]) [log addObject:nsstr(msg)];
-    }
-    [_settings refresh];
-    NSString *text = [log count] ? [log componentsJoinedByString:@"\n"]
-                                 : (imported > 0 ? @"Imported." : @"None of these files is a ROM this app uses.");
-    [self alert:(imported > 0 ? @"BIOS Imported" : @"Nothing Imported") text:text];
-    if (imported <= 0) return;
-
-    if (_refusedCart) {
-        NSString *cart = _refusedCart;
-        _refusedCart = nil;
-        [self openCartAtPath:cart];
-    } else if (!osisession_is_running(_session) || osisession_missing(_session)) {
-        if (osisession_restart(_session) != 0)
-            [self reportRefusal:[self lastError] title:@"Could not start"];
+    (void)sender;
+    [self pickFiles:@"Play Tape" types:@[@"bas", @"lod", @"txt"] multiple:NO
+     allFilesBeside:@"Tapes (.bas .lod .txt)" help:@"cassette"
+               then:^(NSArray<NSString *> *paths) {
+        if ([paths count] == 0) return;
+        if (osisession_tape_play(self->_session, [paths[0] fileSystemRepresentation]) != 0)
+            [self alert:@"Could not play the tape" text:[self lastError]];
         else
-            [self showToast:@"The console was power-cycled with the new BIOS."];
-    }
-    [self updateTitle];
-    [self checkMissing];
+            [self showToast:[NSString stringWithFormat:@"Playing %@. LOAD in BASIC, or L in the monitor.",
+                             [paths[0] lastPathComponent]]];
+        [self updateStatus];
+    }];
 }
 
-/* Machine > Import BIOS… (files and zips, any number) and Import BIOS from a
- * Folder…: the ROMs are recognised by checksum, so the files may be called
- * anything. */
-- (void)importRomsFromPanel:(BOOL)folder
+- (void)tapeRecord:(id)sender
 {
-    NSOpenPanel *panel = [NSOpenPanel openPanel];
-    [panel setMessage:folder ? @"Import BIOS from a Folder (MAME's ROM folder works)"
-                             : @"Import BIOS: ROM images or zips (MAME's osi.zip works)"];
-    [panel setCanChooseDirectories:folder];
-    [panel setCanChooseFiles:!folder];
-    [panel setAllowsMultipleSelection:!folder];
-    NSWindow *host = [NSApp keyWindow];
-    if (!host) host = _window;
+    (void)sender;
+    osisession_tape_record(_session);
+    [self showToast:@"Recording. SAVE in BASIC, then Stop."];
+    [self updateStatus];
+}
+
+- (void)tapeStop:(id)sender
+{
+    (void)sender;
+    osisession_tape_stop(_session);
+    [self updateStatus];
+}
+
+- (void)tapeSave:(id)sender
+{
+    (void)sender;
+    NSSavePanel *p = [NSSavePanel savePanel];
+    [p setTitle:@"Save Recording"];
+    [p setMessage:@"Save what the cassette port recorded as a text file"];
+    p.allowedContentTypes = typesForExtensions(@[@"bas", @"txt"]);
+    p.allowsOtherFileTypes = YES;
+    p.nameFieldStringValue = @"recording.bas";
     void (^finish)(NSModalResponse) = ^(NSModalResponse r) {
         if (r != NSModalResponseOK) return;
-        NSMutableArray<NSString *> *paths = [NSMutableArray array];
-        for (NSURL *u in [panel URLs]) [paths addObject:[u path]];
-        /* after the sheet: what came in is an alert of its own */
-        dispatch_async(dispatch_get_main_queue(), ^{ [self importRomPaths:paths]; });
+        NSString *path = [[p URL] path];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (osisession_tape_save(self->_session, [path fileSystemRepresentation]) != 0)
+                [self alert:@"Could not save the recording" text:[self lastError]];
+            else
+                [self showToast:[NSString stringWithFormat:@"Saved %@.", [path lastPathComponent]]];
+            [self updateStatus];
+        });
     };
+    NSWindow *host = [NSApp keyWindow];
+    if (!host) host = _window;
     if (host && [host isVisible] && ![host isMiniaturized])
-        [panel beginSheetModalForWindow:host completionHandler:finish];
+        [p beginSheetModalForWindow:host completionHandler:finish];
     else
-        finish([panel runModal]);
+        finish([p runModal]);
 }
 
-- (void)importBios:(id)sender { (void)sender; [self importRomsFromPanel:NO]; }
-- (void)importBiosFolder:(id)sender { (void)sender; [self importRomsFromPanel:YES]; }
+/* ---- edit ---------------------------------------------------------------------------------- */
 
-/* ---- the console ---------------------------------------------------------------------------- */
+- (void)copy:(id)sender
+{
+    (void)sender;
+    static char buf[16384];
+    const int n = osisession_screen_text(_session, buf, (int)sizeof buf);
+    if (n <= 0) return;
+    NSString *text = [[NSString alloc] initWithBytes:buf length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+    if (!text) return;
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    [pb setString:text forType:NSPasteboardTypeString];
+    [self showToast:@"Screen text copied."];
+}
+
+- (void)paste:(id)sender
+{
+    (void)sender;
+    NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+    if (![text length]) return;
+    const int queued = osisession_paste(_session, text.UTF8String);
+    if (queued > 0)
+        [self showToast:[NSString stringWithFormat:@"Typing %d characters. Edit > Cancel Paste stops it.", queued]];
+    [self updateStatus];
+}
+
+- (void)cancelPaste:(id)sender
+{
+    (void)sender;
+    osisession_paste_cancel(_session);
+    [self updateStatus];
+}
+
+/* ---- the machine ---------------------------------------------------------------------------- */
 
 - (void)togglePause:(id)sender
 {
     (void)sender;
     osisession_set_paused(_session, !osisession_is_paused(_session));
-    [self updateTitle];
+    [self updateStatus];
 }
 
-/* The console's RESET key: pressed and released over a few frames by the
- * session, as the console samples it once a frame. */
-- (void)resetConsole:(id)sender
+/* BREAK: the bound key does the same (it holds the 6502's reset while down). */
+- (void)breakKey:(id)sender
 {
     (void)sender;
-    osisession_reset(_session);
+    osisession_break(_session);
 }
 
-- (void)resetConfig:(id)sender { (void)sender; [self runSysaction:OSI_SYSACT_RESET_CONFIG]; }
+- (void)powerCycleItem:(id)sender
+{
+    (void)sender;
+    if ([self powerCycle]) [self showToast:@"Power cycled."];
+}
 
-/* "Reset (F1)": the key bound to a target now, if any. */
+/* The latch: each press of the target toggles it. */
+- (void)toggleShiftLock:(id)sender
+{
+    (void)sender;
+    osisession_press(_session, OSI_TARGET_SHIFT_LOCK, 1);
+    osisession_press(_session, OSI_TARGET_SHIFT_LOCK, 0);
+    [self updateStatus];
+}
+
+- (void)setKeyMode:(int)mode
+{
+    osisession_set_key_mode(_session, mode);
+    [_settings syncInput];
+    [self updateStatus];
+}
+
+- (void)keyModeTyping:(id)sender { (void)sender; [self setKeyMode:OSI_KEYMODE_TYPING]; }
+- (void)keyModePositional:(id)sender { (void)sender; [self setKeyMode:OSI_KEYMODE_POSITIONAL]; }
+
+/* "Break (Pause)": the key bound to a target now, if any. */
 - (NSString *)title:(NSString *)base forTarget:(int)target
 {
     char key[32];
@@ -911,36 +992,56 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     return [NSString stringWithFormat:@"%@ (%s)", base, key];
 }
 
-/* The console items' titles follow the bindings (the Controllers panel
- * remaps them). */
+/* Items follow the machine's state: checks, radio marks, what can be done now,
+ * and the bound keys in the titles (the Controllers panel remaps them). */
 - (BOOL)validateMenuItem:(NSMenuItem *)item
 {
     const SEL a = [item action];
-    if (a == @selector(resetConsole:)) {
-        [item setTitle:[self title:@"Reset" forTarget:OSI_TARGET_SWITCH(OSI_SW_RESET)]];
-        return osisession_is_running(_session);
+    const BOOL running = osisession_is_running(_session);
+    if (a == @selector(breakKey:)) {
+        [item setTitle:[self title:@"Break" forTarget:OSI_TARGET_BREAK]];
+        return running;
     }
-    if (a == @selector(resetConfig:)) {
-        [item setTitle:[self title:@"Reset to CONFIG" forTarget:OSI_TARGET_SYSACT(OSI_SYSACT_RESET_CONFIG)]];
-        return osisession_is_running(_session);
-    }
+    if (a == @selector(powerCycleItem:) || a == @selector(restartFujiNet:)) return running;
     if (a == @selector(togglePause:)) {
         [item setState:(osisession_is_paused(_session) ? NSControlStateValueOn : NSControlStateValueOff)];
-        return osisession_is_running(_session);
+        return running;
     }
-    if (a == @selector(ejectCart:))
-        return osisession_is_running(_session);
+    if (a == @selector(toggleShiftLock:)) {
+        [item setState:(osisession_shift_lock(_session) ? NSControlStateValueOn : NSControlStateValueOff)];
+        return running;
+    }
+    if (a == @selector(keyModeTyping:)) {
+        [item setState:(osisession_key_mode(_session) == OSI_KEYMODE_TYPING ? NSControlStateValueOn : NSControlStateValueOff)];
+        return YES;
+    }
+    if (a == @selector(keyModePositional:)) {
+        [item setState:(osisession_key_mode(_session) == OSI_KEYMODE_POSITIONAL ? NSControlStateValueOn : NSControlStateValueOff)];
+        return YES;
+    }
+    if (a == @selector(copy:) || a == @selector(paste:)) return running;
+    if (a == @selector(cancelPaste:)) return osisession_paste_pending(_session) > 0;
+    if (a == @selector(tapePlay:) || a == @selector(tapeRecord:) ||
+        a == @selector(tapeStop:) || a == @selector(tapeSave:)) {
+        osi_tape_state t;
+        memset(&t, 0, sizeof t);
+        if (running) osisession_tape_state(_session, &t);
+        if (a == @selector(tapeRecord:)) return running && !t.recording;
+        if (a == @selector(tapeStop:)) return t.playing || t.recording;
+        if (a == @selector(tapeSave:)) return running && !t.recording && t.recorded > 0;
+        return running;
+    }
     return YES;
 }
 
 - (void)toggleControllers:(id)sender { (void)sender; [_controllers toggle]; }
 - (void)toggleDebugger:(id)sender { (void)sender; [OsiDebuggerWindow toggleForSession:_session]; }
 
-/* aspect 0: the TV's 4:3 (the default); 1: square pixels. */
+/* aspect 0: the TV's shape (the default); 1: square dots. */
 - (void)setAspect:(int)aspect
 {
     osisession_set_int(_session, "aspect", aspect);
-    [_display setMachine:_machine squarePixels:aspect != 0];
+    [self applyDisplayShape];
     [_aspectItem setState:(aspect == 0 ? NSControlStateValueOn : NSControlStateValueOff)];
     [_settings syncDisplay];
 }
@@ -976,28 +1077,29 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 
 - (void)settingsSetAspect:(int)aspect { [self setAspect:aspect]; }
 - (void)settingsSetSmooth:(BOOL)smooth { [self setSmooth:smooth]; }
+- (void)settingsSetKeyMode:(int)mode { [self setKeyMode:mode]; }
 - (void)settingsOpenWebUI { [self openWebUI:nil]; }
-- (void)settingsImportRoms:(BOOL)folder { [self importRomsFromPanel:folder]; }
 
-/* A power cycle for the machine options, a full restart if a host option
- * changed: the session knows which. */
+/* ONE power cycle for every machine option changed while the window was
+ * open (osisession_restart: it tells a power cycle from a full restart). */
 - (void)settingsClosed:(BOOL)needsRestart
 {
-    if (needsRestart) {
-        _refusedCart = nil;
-        if (osisession_restart(_session) != 0)
-            [self reportRefusal:[self lastError] title:@"Could not start"];
-        else
-            [self showToast:@"Settings applied: the console was power-cycled."];
-        /* the new machine's picture shape */
-        _machine = [self machineSetting];
-        [self applyDisplayShape];
-    }
+    if (needsRestart && [self powerCycle])
+        [self showToast:@"Preferences applied: the C1P was power-cycled."];
     [_controllers refresh];
-    [self updateTitle];
+    [self updateStatus];
 }
 
-/* ---- FujiNet console log ----------------------------------------------------------------------- */
+/* ---- FujiNet -------------------------------------------------------------------------------- */
+
+/* There is no separate FujiNet restart in the session: osisession_restart
+ * power-cycles the machine, and does a full restart of FujiNet too when its
+ * settings changed. */
+- (void)restartFujiNet:(id)sender
+{
+    (void)sender;
+    if ([self powerCycle]) [self showToast:@"FujiNet restarted."];
+}
 
 - (void)refreshLog:(NSTimer *)timer
 {
@@ -1041,7 +1143,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
         [_logTimer invalidate];
         _logTimer = nil;
     } else if (note.object == _window) {
-        /* the machine's window is the app: with the debugger or Settings
+        /* the machine's window is the app: with the debugger or Preferences
          * still open, "the last window closed" would never come */
         dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
     }
@@ -1100,11 +1202,12 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     [self updateLogTimer];
 }
 
-/* For the window in front: Settings' page, the debugger's tab ... */
+/* For the window in front: Preferences' page, the debugger's tab ... */
 - (void)openHelp:(id)sender
 {
     (void)sender;
-    [[OsiHelpWindow shared] showFor:[NSApp keyWindow]];
+    NSWindow *w = [NSApp keyWindow];
+    [[OsiHelpWindow shared] showFor:(w ? w : _window)];
 }
 
 - (void)openWebUI:(id)sender

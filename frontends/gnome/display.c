@@ -15,9 +15,9 @@
  *    the emulator has not produced a new frame, so a tick that arrives
  *    between frames costs a mutex and no memcpy.
  *
- * The frame is always OSISESSION_FB_WIDTH x OSISESSION_FB_HEIGHT (204 x 232:
- * VRAM columns 4-105 and rows 4-61, MAME's visible area, 2 x 4 pixels a
- * cell), XRGB, so the texture is the same size every time.
+ * The frame is osisession_frame_size() (384 x 192, 512 x 224 or 512 x 256),
+ * XRGB, fixed while a session runs; it is queried again at every tick so a
+ * restart with another display area just works.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -27,8 +27,10 @@
 
 #include <string.h>
 
-#define FB_W OSISESSION_FB_WIDTH
-#define FB_H OSISESSION_FB_HEIGHT
+/* Pooled buffers hold the largest frame; the frame in use is whatever
+ * osisession_frame_size says (it can change after a restart). */
+#define FB_W OSISESSION_FB_MAX_WIDTH
+#define FB_H OSISESSION_FB_MAX_HEIGHT
 
 /* The picture's shape, width : height, from osisession_display_aspect: the
  * television's 4:3, or square pixels (NTSC 204:232, PAL 204:290). */
@@ -108,6 +110,7 @@ struct _OsiDisplay {
     FramePool *pool;
     GdkTexture *texture;
     guint64 serial;
+    int frame_w, frame_h;
     guint tick_id;
     gulong suspended_id;   /* notify::suspended on the toplevel, while mapped */
     GtkWindow *toplevel;
@@ -121,7 +124,7 @@ G_DEFINE_FINAL_TYPE(OsiDisplay, osi_display, GTK_TYPE_WIDGET)
  * texture goes in as the update source so GSK can reuse its GPU texture. The
  * X byte is ignored by GDK_MEMORY_B8G8R8X8, so alpha never needs touching.
  * Takes ownership of px. */
-static void publish_texture(OsiDisplay *self, guint32 *px)
+static void publish_texture(OsiDisplay *self, guint32 *px, int fw, int fh)
 {
     GdkMemoryTextureBuilder *b = gdk_memory_texture_builder_new();
     FrameLoan *loan = g_new(FrameLoan, 1);
@@ -130,15 +133,15 @@ static void publish_texture(OsiDisplay *self, guint32 *px)
     g_atomic_ref_count_inc(&self->pool->refs);
     loan->pool = self->pool;
     loan->px = px;
-    bytes = g_bytes_new_with_free_func(px, (gsize)FB_W * FB_H * sizeof(guint32),
+    bytes = g_bytes_new_with_free_func(px, (gsize)fw * fh * sizeof(guint32),
                                        loan_release, loan);
     gdk_memory_texture_builder_set_bytes(b, bytes);
-    gdk_memory_texture_builder_set_stride(b, (gsize)FB_W * 4);
-    gdk_memory_texture_builder_set_width(b, FB_W);
-    gdk_memory_texture_builder_set_height(b, FB_H);
+    gdk_memory_texture_builder_set_stride(b, (gsize)fw * 4);
+    gdk_memory_texture_builder_set_width(b, fw);
+    gdk_memory_texture_builder_set_height(b, fh);
     gdk_memory_texture_builder_set_format(b, GDK_MEMORY_B8G8R8X8);
-    if (self->texture) {
-        cairo_rectangle_int_t all = { 0, 0, FB_W, FB_H };
+    if (self->texture && fw == self->frame_w && fh == self->frame_h) {
+        cairo_rectangle_int_t all = { 0, 0, fw, fh };
         cairo_region_t *region = cairo_region_create_rectangle(&all);
 
         gdk_memory_texture_builder_set_update_texture(b, self->texture);
@@ -146,6 +149,8 @@ static void publish_texture(OsiDisplay *self, guint32 *px)
         cairo_region_destroy(region);
     }
     g_clear_object(&self->texture);
+    self->frame_w = fw;
+    self->frame_h = fh;
     self->texture = gdk_memory_texture_builder_build(b);
     g_bytes_unref(bytes);
     g_object_unref(b);
@@ -162,8 +167,15 @@ static gboolean on_tick(GtkWidget *widget, GdkFrameClock *clock,
     osisession_notify_vsync(self->session,
                             gdk_frame_clock_get_frame_time(clock) * 1000);
 
+    int fw = 0, fh = 0;
+
+    osisession_frame_size(self->session, &fw, &fh);
+    if (fw <= 0 || fh <= 0 || fw > FB_W || fh > FB_H) {
+        pool_give(self->pool, px);
+        return G_SOURCE_CONTINUE;
+    }
     if (osisession_copy_frame(self->session, px, &self->serial)) {
-        publish_texture(self, px);
+        publish_texture(self, px, fw, fh);
         gtk_widget_queue_draw(widget);
     } else {
         pool_give(self->pool, px);

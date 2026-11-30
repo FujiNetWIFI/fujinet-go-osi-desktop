@@ -9,7 +9,7 @@
 #include "osisession.h"
 
 @interface OsiAppDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
-/* mediaPath: a file named on the command line (a cartridge or
+/* mediaPath: a file named on the command line (a disk image, a tape, or
  * anything for the SD folder), or NULL. */
 - (instancetype)initWithSession:(osisession *)session mediaPath:(const char *)mediaPath;
 @end

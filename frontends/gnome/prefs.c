@@ -1,16 +1,11 @@
 /*
  * The Preferences dialog: a programmatic AdwPreferencesDialog, no .ui file.
  *
- * Pages: Machine, Display & Audio, Input, FujiNet and ROMs, named as Help's
- * contexts ("prefs/Machine", ...). The right stick, the volume, the aspect and
- * smooth scaling apply LIVE. Everything else is read when the machine powers
- * up: which console it is, which BIOS, and the host options (FujiNet, audio,
- * gamepads) that run beside it. Those mark the dialog dirty, and closing it
- * power-cycles the session once (osisession_restart, which restarts FujiNet
- * and the devices only if one of their switches changed) -- an opened
- * cartridge boots again.
- *
- * The ROMs page lists the console's three BIOS ROMs and imports them.
+ * Pages: Machine, Display & Audio, Input, FujiNet, named as Help's contexts
+ * ("prefs/Machine", "prefs/Display", "prefs/Input", "prefs/FujiNet"). The
+ * volume, the aspect, smooth scaling and the key mode apply LIVE. Everything
+ * else is read when the machine powers up; those rows mark the dialog dirty,
+ * and closing it power-cycles the session once (osisession_restart).
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -39,14 +34,14 @@ typedef struct {
     int pad_row_count;
     unsigned pad_generation;
     guint pad_timer;
-    GtkWidget *rom_status[OSI_ROM_COUNT];   /* "Imported" / "Not imported" */
-    GtkWidget *bios_now;                    /* the Machine page's BIOS in use */
+    GtkWidget *row630;          /* Series II only */
+    GtkWidget *rowdac;          /* Series I only */
 } PrefsState;
 
 /* What a row does when it changes. */
 enum {
     ROW_RESTART = -1,   /* read at power-up: power-cycle on close */
-    ROW_STICK = -2,     /* live */
+    ROW_KEYMODE = -2,   /* live */
     ROW_ASPECT = -3,    /* live */
     ROW_SMOOTH = -4,    /* live */
     ROW_MACHINE = -5,   /* read at power-up */
@@ -77,18 +72,35 @@ static RowBinding *binding_new(PrefsState *state, const char *key, int def, int 
 
 static const char *aspect_name(int i)
 {
-    static const char *const names[] = { "Television (4:3)", "Square pixels", NULL };
+    static const char *const names[] = { "TV shape", "Square dots", NULL };
     return (i >= 0 && i < 2) ? names[i] : NULL;
+}
+
+static const char *keymode_name(int i)
+{
+    static const char *const names[] = { "Typing", "Positional", NULL };
+    return (i >= 0 && i < 2) ? names[i] : NULL;
+}
+
+static const char *ram_name(int i)
+{
+    static const char *const names[] = { "4K", "8K", NULL };
+    return (i >= 0 && i < 2) ? names[i] : NULL;
+}
+
+static const char *area_name(int i)
+{
+    return i >= 0 && i < OSI_AREA_COUNT ? osi_area_name(i) : NULL;
+}
+
+static const char *phosphor_name(int i)
+{
+    return i >= 0 && i < OSI_PHOSPHOR_COUNT ? osi_phosphor_name(i) : NULL;
 }
 
 static const char *machine_name(int i)
 {
     return i >= 0 && i < OSI_MACHINE_COUNT ? osi_machine_name(i) : NULL;
-}
-
-static const char *bios_name(int i)
-{
-    return i >= 0 && i < OSI_BIOS_CHOICE_COUNT ? osi_bios_choice_name(i) : NULL;
 }
 
 /* The machines' names are long: the popup's items show them whole. */
@@ -121,6 +133,8 @@ static GtkWidget *info_row(const char *title, const char *subtitle)
     return row;
 }
 
+static void machine_sync(PrefsState *state);
+
 /* ---- generic rows ------------------------------------------------------------ */
 
 static void combo_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
@@ -135,18 +149,19 @@ static void combo_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
         osi_window_apply_aspect(b->state->window, sel);
         return;
     }
+    if (b->kind == ROW_KEYMODE) {
+        osisession_set_int(b->state->session, b->key, sel);
+        osisession_set_key_mode(b->state->session, sel);
+        return;
+    }
+    if (strcmp(b->key, "ram_kb") == 0)
+        sel = sel ? 8 : 4;
     if (osisession_get_int(b->state->session, b->key, b->def) == sel)
         return;
     osisession_set_int(b->state->session, b->key, sel);
     b->state->dirty = TRUE;
-}
-
-static void stick_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
-{
-    PrefsState *state = user_data;
-    (void)row; (void)pspec;
-    osisession_set_right_stick(state->session,
-        osisession_get_int(state->session, "right_stick", 1));
+    if (b->kind == ROW_MACHINE)
+        machine_sync(b->state);
 }
 
 static void switch_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
@@ -157,9 +172,7 @@ static void switch_changed(GObject *row, GParamSpec *pspec, gpointer user_data)
     if (osisession_get_int(b->state->session, b->key, b->def) == on)
         return;
     osisession_set_int(b->state->session, b->key, on);
-    if (b->kind == ROW_STICK)           /* the right stick: live */
-        stick_changed(row, NULL, b->state);
-    else if (b->kind == ROW_SMOOTH)
+    if (b->kind == ROW_SMOOTH)
         osi_window_apply_smooth(b->state->window, on != 0);
     else
         b->state->dirty = TRUE;
@@ -186,7 +199,9 @@ static GtkWidget *combo_row(PrefsState *state, const char *title,
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
     adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(model));
     adw_combo_row_set_selected(ADW_COMBO_ROW(row),
-        (guint)osisession_get_int(state->session, key, def));
+        strcmp(key, "ram_kb") == 0
+            ? (osisession_get_int(state->session, key, def) >= 8 ? 1u : 0u)
+            : (guint)osisession_get_int(state->session, key, def));
     g_signal_connect_data(row, "notify::selected", G_CALLBACK(combo_changed),
                           binding_new(state, key, def, kind), binding_free, 0);
     g_object_unref(model);
@@ -208,9 +223,9 @@ static GtkWidget *switch_row(PrefsState *state, const char *title,
     return row;
 }
 
-#define EXTERNAL_PLACEHOLDER "127.0.0.1:11526"
+#define EXTERNAL_PLACEHOLDER "127.0.0.1:11528"
 
-/* The address field: valid text (or none, meaning 127.0.0.1:11526) is saved
+/* The address field: valid text (or none, meaning 127.0.0.1:11528) is saved
  * and marks the machine dirty; anything else is flagged and not saved. */
 static void addr_changed(GtkEditable *entry, gpointer user_data)
 {
@@ -251,7 +266,7 @@ static void pad_assign_changed(GObject *row, GParamSpec *pspec, gpointer user_da
 
 static void rebuild_pad_rows(PrefsState *state)
 {
-    static const char *const choices[] = { "Automatic", "Player 1", "Player 2", NULL };
+    static const char *const choices[] = { "Automatic", "Joystick 1", "Joystick 2", NULL };
     int i, n = osisession_gamepad_count(state->session);
     char name[128], sub[64];
 
@@ -273,7 +288,7 @@ static void rebuild_pad_rows(PrefsState *state)
         osisession_gamepad_name(state->session, i, name, sizeof name);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), name);
         if (eff >= 0)
-            g_snprintf(sub, sizeof sub, "Driving player %d", eff + 1);
+            g_snprintf(sub, sizeof sub, "Driving joystick %d", eff + 1);
         else
             g_snprintf(sub, sizeof sub, "Driving nothing");
         adw_action_row_set_subtitle(ADW_ACTION_ROW(row), sub);
@@ -288,8 +303,6 @@ static void rebuild_pad_rows(PrefsState *state)
     }
 }
 
-static void bios_now_sync(PrefsState *state);
-
 static gboolean pad_tick(gpointer user_data)
 {
     PrefsState *state = user_data;
@@ -298,7 +311,6 @@ static gboolean pad_tick(gpointer user_data)
         state->pad_generation = gen;
         rebuild_pad_rows(state);
     }
-    bios_now_sync(state);       /* the machine may have started since */
     return G_SOURCE_CONTINUE;
 }
 
@@ -318,110 +330,76 @@ static void on_open_webui(GtkButton *b, gpointer user_data)
     osi_fujiconfig_show(GTK_WINDOW(state->window), state->session);
 }
 
-/* ---- the ROMs page ----------------------------------------------------------- */
+/* ---- the Machine page --------------------------------------------------------- */
 
-static void rom_status_sync(PrefsState *state)
+/* Model 630 is a Series II board's; the DAC on the keyboard port a Series I's. */
+static void machine_sync(PrefsState *state)
 {
-    int i;
-    for (i = 0; i < OSI_ROM_COUNT && i < osisession_rom_item_count(); i++) {
-        const gboolean have = osisession_rom_item_available(state->session, i) != 0;
-        GtkWidget *l = state->rom_status[i];
-        gtk_label_set_text(GTK_LABEL(l), have ? "Imported" : "Not imported");
-        if (have) {
-            gtk_widget_add_css_class(l, "osi-accent");
-            gtk_widget_remove_css_class(l, "dim-label");
-        } else {
-            gtk_widget_remove_css_class(l, "osi-accent");
-            gtk_widget_add_css_class(l, "dim-label");
-        }
-    }
+    const int m = osisession_get_int(state->session, "machine", OSI_MACHINE_C1P_SERIES2);
+    gtk_widget_set_sensitive(state->row630, m == OSI_MACHINE_C1P_SERIES2);
+    gtk_widget_set_sensitive(state->rowdac, m == OSI_MACHINE_C1P_SERIES1);
 }
 
-static void bios_now_sync(PrefsState *state)
-{
-    static const char *const files[] = { "sl31253", "sl90025" };
-    const int in_use = osisession_bios_in_use(state->session);
-    char text[160];
-
-    if (in_use >= 0 && in_use < 2)
-        g_snprintf(text, sizeof text, "%s and sl31254, imported", files[in_use]);
-    else
-        g_snprintf(text, sizeof text, "The app's stand-in (CONFIG and FujiNet apps only)");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(state->bios_now), text);
-}
-
-static void on_rom_imported(int imported, gpointer user_data)
-{
-    PrefsState *state = user_data;
-    (void)imported;
-    rom_status_sync(state);
-    bios_now_sync(state);
-}
-
-static void on_rom_import(GtkButton *b, gpointer user_data)
-{
-    PrefsState *state = user_data;
-    const gboolean folder = g_object_get_data(G_OBJECT(b), "osi-folder") != NULL;
-    osi_window_import_bios(state->window, GTK_WIDGET(state->dialog), folder, TRUE, NULL,
-                           on_rom_imported, state);
-}
-
-static void build_roms_page(PrefsState *state, AdwPreferencesPage *page)
+static void build_roms_group(PrefsState *state, AdwPreferencesPage *page)
 {
     AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-    AdwPreferencesGroup *imp = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-    GtkWidget *row = adw_action_row_new();
-    GtkWidget *where = adw_action_row_new();
-    GtkWidget *files = gtk_button_new_with_label("Import\xe2\x80\xa6");
-    GtkWidget *dir = gtk_button_new_with_label("Import a Folder\xe2\x80\xa6");
     int i;
 
-    adw_preferences_group_set_title(group, "Console");
+    (void)state;
+    adw_preferences_group_set_title(group, "Built-in ROMs");
     adw_preferences_group_set_description(group,
-        "The console's BIOS is copyrighted, so none comes with the app. CONFIG and the "
-        "FujiNet apps run on the app's own stand-in; Videocarts need these.");
-    adw_preferences_group_set_header_suffix(group, osi_help_button("prefs/ROMs"));
-    for (i = 0; i < osisession_rom_item_count() && i < OSI_ROM_COUNT; i++) {
+        "The C1P's ROMs are inside the app; there is nothing to import.");
+    for (i = 0; i < osisession_rom_item_count(); i++) {
         const osi_rom_item *it = osisession_rom_item(i);
         GtkWidget *r = adw_action_row_new();
-        GtkWidget *st = gtk_label_new("");
-        char sub[200];
+        char sub[240];
 
-        g_snprintf(sub, sizeof sub, "%s \xc2\xb7 %u bytes \xc2\xb7 CRC-32 %08X", it->file,
-                   it->size, it->crc);
+        g_snprintf(sub, sizeof sub, "%s \xc2\xb7 %s \xc2\xb7 %u bytes \xc2\xb7 CRC-32 %08X",
+                   it->file, it->where, it->size, it->crc);
         adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), it->name);
         adw_action_row_set_subtitle(ADW_ACTION_ROW(r), sub);
         adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
-        gtk_widget_add_css_class(st, "osi-pill");
-        gtk_widget_set_valign(st, GTK_ALIGN_CENTER);
-        gtk_widget_set_size_request(st, 104, -1);
-        gtk_label_set_xalign(GTK_LABEL(st), 0.5f);
-        adw_action_row_add_suffix(ADW_ACTION_ROW(r), st);
         adw_preferences_group_add(group, r);
-        state->rom_status[i] = st;
     }
     adw_preferences_page_add(page, group);
+}
 
-    adw_preferences_group_set_title(imp, "Import");
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Import a BIOS");
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(row),
-        "A file, a zip (MAME's osi.zip has all three) or a folder, recognised by "
-        "size and checksum. Takes effect at the next power cycle.");
-    g_object_set_data(G_OBJECT(dir), "osi-folder", GINT_TO_POINTER(1));
-    g_signal_connect(files, "clicked", G_CALLBACK(on_rom_import), state);
-    g_signal_connect(dir, "clicked", G_CALLBACK(on_rom_import), state);
-    gtk_widget_set_valign(files, GTK_ALIGN_CENTER);
-    gtk_widget_set_valign(dir, GTK_ALIGN_CENTER);
-    adw_action_row_add_suffix(ADW_ACTION_ROW(row), files);
-    adw_action_row_add_suffix(ADW_ACTION_ROW(row), dir);
-    adw_preferences_group_add(imp, row);
-    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(where), "Kept in");
-    adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(where), FALSE);
-    adw_action_row_set_subtitle(ADW_ACTION_ROW(where), osisession_roms_path(state->session));
-    adw_action_row_set_subtitle_selectable(ADW_ACTION_ROW(where), TRUE);
-    adw_preferences_group_add(imp, where);
-    adw_preferences_page_add(page, imp);
-    rom_status_sync(state);
+/* ---- the bindings, listed (edited in the Controllers window's Map mode) ------ */
+
+static void build_bindings_group(PrefsState *state, AdwPreferencesPage *page)
+{
+    AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+    GtkWidget *exp = adw_expander_row_new();
+    int t;
+
+    adw_preferences_group_set_title(group, "Bindings");
+    adw_preferences_group_set_description(group,
+        "Every control's key and gamepad button. Change them in the Controllers "
+        "window (F9): Map, click a control, press the key or button; Clear and "
+        "Defaults are there too.");
+    adw_preferences_row_set_title(ADW_PREFERENCES_ROW(exp), "All bindings");
+    adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(exp), "Key \xc2\xb7 gamepad button");
+    for (t = 0; t < OSI_TARGET_COUNT; t++) {
+        osi_binding b;
+        GtkWidget *r;
+        char key[48] = "none", sub[128];
+        const char *btn;
+
+        if (!osi_target_valid(t))
+            continue;
+        b = osisession_binding_get(state->session, t);
+        if (b.keysym)
+            osisession_keysym_name(b.keysym, key, sizeof key);
+        btn = b.button != OSI_PAD_BTN_NONE ? osi_pad_button_name(b.button) : "none";
+        g_snprintf(sub, sizeof sub, "%s \xc2\xb7 %s", key, btn ? btn : "none");
+        r = adw_action_row_new();
+        adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(r), FALSE);
+        adw_preferences_row_set_title(ADW_PREFERENCES_ROW(r), osi_target_name(t));
+        adw_action_row_set_subtitle(ADW_ACTION_ROW(r), sub);
+        adw_expander_row_add_row(ADW_EXPANDER_ROW(exp), r);
+    }
+    adw_preferences_group_add(group, exp);
+    adw_preferences_page_add(page, group);
 }
 
 /* ---- the dialog -------------------------------------------------------------- */
@@ -491,7 +469,6 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
     AdwPreferencesPage *video = new_page("Display & Audio", "Display", "video-display-symbolic");
     AdwPreferencesPage *input = new_page("Input", "Input", "input-gaming-symbolic");
     AdwPreferencesPage *net = new_page("FujiNet", "FujiNet", "network-wireless-symbolic");
-    AdwPreferencesPage *roms = new_page("ROMs", "ROMs", "media-flash-symbolic");
     AdwPreferencesGroup *group, *external_group;
     GtkWidget *external, *addr, *row;
 
@@ -504,20 +481,17 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
     adw_dialog_set_title(ADW_DIALOG(dialog), "Preferences");
     adw_dialog_set_content_width(ADW_DIALOG(dialog), 640);
 
-    /* ---- the console: applied by a power cycle when the dialog closes */
-    group = new_group(machine, "Console",
-        "Applied when Preferences closes, with a power cycle: an opened "
-        "cartridge boots again. The NTSC machines run at 60.5 frames a second, "
-        "the PAL ones at 50. The BIOS choice only matters once the real BIOS is "
-        "imported (the ROMs page); without it the app's stand-in runs.");
+    /* ---- the machine: applied by a power cycle when the dialog closes */
+    group = new_group(machine, "Challenger 1P",
+        "Applied when Preferences closes, with a power cycle.");
     {
         GtkWidget *mrow = combo_row(state, "Machine", NULL,
-                  "machine", OSI_MACHINE_OSI, machine_name, ROW_MACHINE);
+                  "machine", OSI_MACHINE_C1P_SERIES2, machine_name, ROW_MACHINE);
         /* the machines' names are longer than the row's suffix */
         guint sel = adw_combo_row_get_selected(ADW_COMBO_ROW(mrow));
+        GtkListItemFactory *items = gtk_signal_list_item_factory_new();
         state->syncing = TRUE;
         adw_combo_row_set_use_subtitle(ADW_COMBO_ROW(mrow), TRUE);
-        GtkListItemFactory *items = gtk_signal_list_item_factory_new();
         g_signal_connect(items, "setup", G_CALLBACK(name_item_setup), NULL);
         g_signal_connect(items, "bind", G_CALLBACK(name_item_bind), NULL);
         adw_combo_row_set_factory(ADW_COMBO_ROW(mrow), items);
@@ -529,23 +503,58 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
         adw_preferences_group_add(group, mrow);
     }
     adw_preferences_group_add(group,
-        combo_row(state, "BIOS", "Automatic takes the machine's own first half, else the other",
-                  "bios", OSI_BIOS_AUTO, bios_name, ROW_RESTART));
-    state->bios_now = info_row("BIOS running now", NULL);
-    adw_preferences_group_add(group, state->bios_now);
-    bios_now_sync(state);
+        combo_row(state, "RAM", "The 600 board's own memory", "ram_kb", 8, ram_name,
+                  ROW_RESTART));
+    adw_preferences_group_add(group,
+        switch_row(state, "1.97 MHz speed-up", "Run the CPU at twice the stock 0.98 MHz",
+                   "cpu_fast", 0, ROW_RESTART));
+    adw_preferences_group_add(group,
+        switch_row(state, "BASIC with the garbage-collection fix",
+                   "The fixed $B000 BASIC ROM", "basic_fixed", 0, ROW_RESTART));
+    state->row630 = switch_row(state, "Model 630 colour/I/O expander",
+                               "Colour, and the 630's tone generator (Series II only)",
+                               "has630", 0, ROW_RESTART);
+    adw_preferences_group_add(group, state->row630);
+    state->rowdac = switch_row(state, "Series I sound on the keyboard port",
+                               "Hear the 4-bit DAC the Series I has there (Series I only)",
+                               "series1_dac", 0, ROW_RESTART);
+    adw_preferences_group_add(group, state->rowdac);
+    machine_sync(state);
+
+    group = new_group(machine, "FujiNet card",
+        "The card on J1: its DIP switches and what the ROM is told at power-on.");
+    adw_preferences_group_add(group,
+        switch_row(state, "FujiNet card on J1", NULL, "card", 1, ROW_RESTART));
+    adw_preferences_group_add(group,
+        switch_row(state, "Card RAM, 24K", "DIP switch: the card's RAM at $2000-$7FFF",
+                   "card_ram", 1, ROW_RESTART));
+    adw_preferences_group_add(group,
+        switch_row(state, "Card floppy, drives A and B", "DIP switch: the 610-style "
+                   "floppy controller", "card_floppy", 1, ROW_RESTART));
+    adw_preferences_group_add(group,
+        switch_row(state, "Boot FujiNet at power-on (answer D)", "Types D at the "
+                   "D/C/W/M? prompt", "boot_fujinet", 1, ROW_RESTART));
+    build_roms_group(state, machine);
     adw_preferences_dialog_add(dialog, machine);
 
-    /* ---- the picture: live */
-    group = new_group(video, "Display", NULL);
+    /* ---- the picture and sound */
+    group = new_group(video, "Display",
+        "The display area and the phosphor are applied when Preferences closes "
+        "(the picture may change size); the shape and smoothing apply now.");
     adw_preferences_group_add(group,
-        combo_row(state, "Aspect", "The 204 x 232 picture's shape (the television's, or "
-                  "square pixels)", "aspect", 0, aspect_name, ROW_ASPECT));
+        combo_row(state, "Display area", "TV: what the C1P's TV shows; SB3: the "
+                  "Superboard III's 32 x 28; Full: the whole screen memory",
+                  "display_area", OSI_AREA_TV, area_name, ROW_RESTART));
+    adw_preferences_group_add(group,
+        combo_row(state, "Phosphor", "The monochrome colour, when no 630 colour is on",
+                  "phosphor", OSI_PHOSPHOR_WHITE, phosphor_name, ROW_RESTART));
+    adw_preferences_group_add(group,
+        combo_row(state, "Aspect", "The picture's shape: a TV's, or square dots",
+                  "aspect", 0, aspect_name, ROW_ASPECT));
     adw_preferences_group_add(group,
         switch_row(state, "Smooth scaling", "Blend the pixels when the picture is "
                    "scaled, instead of keeping them sharp", "smooth", 0, ROW_SMOOTH));
 
-    /* ---- audio */
     group = new_group(video, "Audio", NULL);
     adw_preferences_group_add(group,
         switch_row(state, "Enable audio", "Open the system audio device "
@@ -564,18 +573,19 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
     adw_preferences_dialog_add(dialog, video);
 
     /* ---- input */
-    group = new_group(input, "Input", NULL);
+    group = new_group(input, "Keyboard",
+        "Typing: what you type is what the C1P gets, for BASIC, the monitor and "
+        "CONFIG. Positional: keys by their place on the matrix, held while "
+        "down, for games.");
+    adw_preferences_group_add(group,
+        combo_row(state, "Key mode", NULL, "key_mode", OSI_KEYMODE_TYPING,
+                  keymode_name, ROW_KEYMODE));
     adw_preferences_group_add(group,
         switch_row(state, "Enable gamepads", "Poll USB/Bluetooth gamepads "
                    "(applied when Preferences closes)", "enable_gamepad", 1, ROW_RESTART));
-    adw_preferences_group_add(group,
-        switch_row(state, "Right stick works the knob",
-                   "The right analog stick twists (left and right) and pulls or "
-                   "pushes (up and down); the left stick and the D-pad always tilt it",
-                   "right_stick", 1, ROW_STICK));
 
     group = new_group(input, "Gamepads",
-        "Assigned to the console's two controllers in connection order unless chosen here.");
+        "Assigned to the two joysticks in connection order unless chosen here.");
     state->pad_group = GTK_WIDGET(group);
     rebuild_pad_rows(state);
     state->pad_generation = osisession_gamepad_generation(session);
@@ -584,10 +594,10 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
         "Keys and gamepad buttons are mapped in the Controllers window (F9): press Map, "
         "choose a control, then press the key or gamepad button to give it.");
     {
-        GtkWidget *ctl = info_row("Controllers window", "Map any of the 23 controls");
-        GtkWidget *rst = info_row("Reset Controls", "Put every key and gamepad button back to its default");
+        GtkWidget *ctl = info_row("Controllers window", "The C1P's keyboard and both joysticks");
+        GtkWidget *rst = info_row("Defaults", "Put every key and gamepad button back to its default");
         GtkWidget *open = gtk_button_new_with_label("Open");
-        GtkWidget *reset = gtk_button_new_with_label("Reset");
+        GtkWidget *reset = gtk_button_new_with_label("Defaults");
         gtk_widget_set_valign(open, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(reset, GTK_ALIGN_CENTER);
         g_signal_connect(open, "clicked", G_CALLBACK(on_open_controllers), state);
@@ -597,19 +607,20 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
         adw_preferences_group_add(group, ctl);
         adw_preferences_group_add(group, rst);
     }
+    build_bindings_group(state, input);
     adw_preferences_dialog_add(dialog, input);
 
     /* ---- FujiNet */
     external_group = new_group(net, "FujiNet", NULL);
     adw_preferences_group_add(external_group,
         switch_row(state, "Enable FujiNet",
-                   "Run the in-process FujiNet the cartridge dials into. Off "
-                   "means no network and a link-down CONFIG (applied when "
+                   "Run the in-process FujiNet the card dials into. Off "
+                   "means no network and a link-down card (applied when "
                    "Preferences closes).",
                    "enable_fujinet", 1, ROW_RESTART));
     external = switch_row(state, "Use external FujiNet",
                           "Skip the built-in FujiNet and dial another instance "
-                          "at the address below (host:port, e.g. 192.168.1.20:11526; "
+                          "at the address below (host:port, e.g. 192.168.1.20:11528; "
                           "empty is " EXTERNAL_PLACEHOLDER "). Set that instance's BoIP "
                           "listener to match (applied when Preferences closes).",
                           "fujinet_external", 0, ROW_RESTART);
@@ -629,17 +640,16 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
                                       ? "FujiNet is external"
                                       : osisession_fujinet_webui_url(session));
         GtkWidget *open = gtk_button_new_with_label("Open");
+        GtkWidget *sd = info_row("SD folder", osisession_sd_path(session));
         gtk_widget_set_valign(open, GTK_ALIGN_CENTER);
         g_signal_connect(open, "clicked", G_CALLBACK(on_open_webui), state);
         adw_action_row_set_subtitle_selectable(ADW_ACTION_ROW(web), TRUE);
         adw_action_row_add_suffix(ADW_ACTION_ROW(web), open);
         adw_preferences_group_add(external_group, web);
+        adw_action_row_set_subtitle_selectable(ADW_ACTION_ROW(sd), TRUE);
+        adw_preferences_group_add(external_group, sd);
     }
     adw_preferences_dialog_add(dialog, net);
-
-    /* ---- the ROMs */
-    build_roms_page(state, roms);
-    adw_preferences_dialog_add(dialog, roms);
 
     g_signal_connect(dialog, "closed", G_CALLBACK(prefs_closed), state);
     state->pad_timer = g_timeout_add(1000, pad_tick, state);

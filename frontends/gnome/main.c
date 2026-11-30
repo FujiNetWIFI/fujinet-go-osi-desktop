@@ -72,7 +72,7 @@ static void on_activate(AdwApplication *app, gpointer user_data)
     GtkWidget *win;
     (void)user_data;
 
-    /* One window per process: the machine, and the FujiNet cartridge inside
+    /* One window per process: the machine, and the FujiNet card on it
      * it, are process singletons. Raising the existing window is the honest
      * response to a second activation. */
     if (g_main_window) {
@@ -91,13 +91,13 @@ static void on_activate(AdwApplication *app, gpointer user_data)
      * choose another */
     if (osisession_start(g_session, &opts) != 0) {
         g_warning("%s", osisession_last_error(g_session));
-        osi_window_message(OSI_WINDOW(win), "The Console Did Not Start",
+        osi_window_message(OSI_WINDOW(win), "The C1P Did Not Start",
                           osisession_last_error(g_session));
     }
 
     /* A file named on the command line takes the drag-and-drop path: a
-     * cartridge is opened (and remembered, as from the menu),
-     * anything else goes to FujiNet's SD folder. */
+     * disk goes to FujiNet's SD folder, a tape file plays,
+     * anything else lands in the SD folder. */
     if (g_media_arg) {
         osi_window_load_media(OSI_WINDOW(win), g_media_arg);
         g_clear_pointer(&g_media_arg, g_free);

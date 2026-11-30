@@ -37,10 +37,8 @@ add_executable(fujinet-go-osi-gnome
   controllers/controllers_window.c
   help/help_window.c
   debugger/dbg_window.c
-  debugger/dbg_scratch.c
   debugger/dbg_video.c
-  debugger/dbg_io.c
-  debugger/dbg_cart.c
+  debugger/dbg_card.c
 )
 target_link_libraries(fujinet-go-osi-gnome
   PRIVATE osi_session PkgConfig::GTK4 PkgConfig::ADW m)

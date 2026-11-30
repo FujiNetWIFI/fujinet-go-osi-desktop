@@ -1,18 +1,13 @@
 /*
- * window.c -- the main window: the display, a header-bar menu, keyboard
- * capture, the console's RESET key, cartridge opening and drops, gamepad
- * hot-plug toasts and the FujiNet status.
+ * window.c -- the main window: the display, a header-bar menu, a status bar,
+ * keyboard capture, the cassette and Import Disk dialogs, paste and copy,
+ * drops, gamepad hot-plug toasts and the FujiNet status.
  *
- * Keyboard events are translated by hardware keycode (evdev, via the
- * session's HID table) rather than by GDK keyval, so a binding names the
- * physical key whatever Shift is doing and whatever layout is active -- the
- * same path the Qt, Win32 and AppKit frontends take, which is what lets one
- * tested table serve all four.
- *
- * The console's own RESET key is a machine key, not a menu accelerator: F1 is
- * RESET through the bindings (MAME's key), so it can be remapped and a
- * gamepad's button drives it too. The menu items name whatever key is bound
- * to them now.
+ * Keyboard events go to osisession_key_event with the UNSHIFTED key by
+ * position (the hardware keycode through the session's evdev table) and the
+ * character the key typed, so Typing mode types what you type and Positional
+ * mode follows the keys' places, whatever the layout. App shortcuts are
+ * Ctrl+Shift+letter or F-keys: plain Ctrl+letter is the C1P's CTRL key.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -35,17 +30,18 @@ struct _OsiWindow {
     osisession *session;
     GtkWidget *display;
     GtkWidget *toast_overlay;
-    GtkWidget *status;          /* the FujiNet link indicator */
+    GtkWidget *status;          /* the FujiNet link text */
     GtkWidget *status_dot;
-    GMenu *console_menu;        /* the Console section, relabelled live */
-    char console_labels[256];   /* what it last showed */
+    GtkWidget *lock_pill;       /* SHIFT LOCK */
+    GtkWidget *mode_label;      /* Typing / Positional */
+    GtkWidget *tape_label;
+    GtkWidget *paste_label;
     guint status_id;
     guint sysact_id;
     gboolean sysact_down[OSI_SYSACT_COUNT];
+    guint8 key_down[512];       /* hardware keycodes held, for the repeat flag */
     unsigned pad_generation;
     gboolean fullscreen;
-    gboolean needs_bios_shown;  /* the alert is up for this stand-in park */
-    AdwDialog *bios_alert;      /* weak: the Needs BIOS message, while up */
 };
 
 G_DEFINE_FINAL_TYPE(OsiWindow, osi_window, ADW_TYPE_APPLICATION_WINDOW)
@@ -61,7 +57,7 @@ void osi_window_toast(OsiWindow *self, const char *text)
 static GtkCssProvider *s_accent_css;
 
 /* The accent moved toward white by t, for text on a dark theme: the
- * Videocart yellow is too dim to read as a thin line there. */
+ * C1P putty is too dim to read as a thin line there. */
 static guint32 tint(guint32 rgb, double t)
 {
     guint32 out = 0;
@@ -113,20 +109,39 @@ void osi_install_accent_css(void)
 
 /* ---- input ---------------------------------------------------------------- */
 
+/* The key by position: the hardware key first (evdev through the session's
+ * table); a keyval only for keys it has no entry for. */
 static guint32 keysym_of(guint keyval, guint keycode)
 {
-    /* the hardware key first; a keyval only for keys evdev has no HID
-     * usage for (rare: media keys) */
     guint32 k = keycode >= 8 ? osisession_keysym_from_evdev(keycode - 8) : 0;
-    return k ? k : keyval;
+    return k ? k : gdk_keyval_to_lower(keyval);
 }
+
+/* The character the key typed, 0 for none (control characters are named by
+ * their keysym, never by a character). */
+static guint32 unicode_of(guint keyval)
+{
+    guint32 u = gdk_keyval_to_unicode(keyval);
+    return (u < 0x20 || u == 0x7f) ? 0 : u;
+}
+
+static unsigned mods_of(GdkModifierType state)
+{
+    unsigned m = 0;
+    if (state & GDK_SHIFT_MASK)   m |= OSI_MOD_SHIFT;
+    if (state & GDK_CONTROL_MASK) m |= OSI_MOD_CTRL;
+    if (state & GDK_ALT_MASK)     m |= OSI_MOD_ALT;
+    if (state & GDK_META_MASK)    m |= OSI_MOD_META;
+    return m;
+}
+
+static void restart_session(OsiWindow *self);
 
 void osi_window_run_sysaction(OsiWindow *self, int sa)
 {
     switch (sa) {
-    case OSI_SYSACT_RESET_CONFIG:
-        osisession_sysaction(self->session, sa);
-        osi_window_toast(self, "Back to the FujiNet CONFIG client");
+    case OSI_SYSACT_POWER_CYCLE:
+        restart_session(self);
         break;
     case OSI_SYSACT_DEBUG_STOP:
         /* the debugger window attaches, which stops the machine */
@@ -151,16 +166,19 @@ static gboolean ui_has_keyboard(OsiWindow *self)
 gboolean osi_window_key(OsiWindow *self, guint keyval, guint keycode,
                        GdkModifierType state, gboolean down)
 {
-    guint32 keysym;
+    guint32 keysym = keysym_of(keyval, keycode);
+    unsigned mods = mods_of(state);
     int sa;
 
     if (!down) {
-        if (keyval == GDK_KEY_F9 || keyval == GDK_KEY_F11 || keyval == GDK_KEY_F12)
+        if (keycode < sizeof self->key_down)
+            self->key_down[keycode] = 0;
+        if (keyval == GDK_KEY_F1 || keyval == GDK_KEY_F9 || keyval == GDK_KEY_F11 ||
+            keyval == GDK_KEY_F12)
             return TRUE;
-        keysym = keysym_of(keyval, keycode);
         if (ui_has_keyboard(self)) {
             /* still let go of a machine key held into the dialog */
-            osisession_key(self->session, keysym, 0);
+            osisession_key_event(self->session, keysym, 0, 0, mods, 0);
             return FALSE;
         }
         sa = osisession_key_sysaction(self->session, keysym);
@@ -168,7 +186,7 @@ gboolean osi_window_key(OsiWindow *self, guint keyval, guint keycode,
             self->sysact_down[sa] = FALSE;
             return TRUE;
         }
-        return osisession_key(self->session, keysym, 0) ? TRUE : FALSE;
+        return osisession_key_event(self->session, keysym, 0, 0, mods, 0) ? TRUE : FALSE;
     }
 
     if (ui_has_keyboard(self))
@@ -176,6 +194,10 @@ gboolean osi_window_key(OsiWindow *self, guint keyval, guint keycode,
 
     /* The window's own keys, deliberately not bindable: they are how you
      * reach the panels that do the binding. */
+    if (keyval == GDK_KEY_F1) {
+        osi_help_for(GTK_WINDOW(self));
+        return TRUE;
+    }
     if (keyval == GDK_KEY_F9) {
         osi_controllers_toggle(GTK_WINDOW(self), self->session);
         return TRUE;
@@ -188,16 +210,14 @@ gboolean osi_window_key(OsiWindow *self, guint keyval, guint keycode,
         gtk_widget_activate_action(GTK_WIDGET(self), "win.fullscreen", NULL);
         return TRUE;
     }
-    /* The menu accelerators are all Ctrl. Alt is not a modifier here: Left
-     * Alt is a machine key (MAME's), and a game may want it held while
-     * another key is pressed. */
-    if (state & GDK_CONTROL_MASK)
+    /* The menu accelerators are Ctrl+Shift+letter and Ctrl+comma; plain
+     * Ctrl+letter is the C1P's CTRL key and goes to the machine. */
+    if ((state & GDK_CONTROL_MASK) &&
+        ((state & GDK_SHIFT_MASK) || keyval == GDK_KEY_comma))
         return FALSE;
 
-    keysym = keysym_of(keyval, keycode);
-    /* A system action is checked BEFORE the machine keys, so Escape always
-     * gets back to CONFIG whatever else the key table says. Leading edge
-     * only: GTK4 has no repeat flag. */
+    /* A system action is checked BEFORE the machine keys. Leading edge
+     * only. */
     sa = osisession_key_sysaction(self->session, keysym);
     if (sa >= 0) {
         if (!self->sysact_down[sa]) {
@@ -206,37 +226,39 @@ gboolean osi_window_key(OsiWindow *self, guint keyval, guint keycode,
         }
         return TRUE;
     }
-    return osisession_key(self->session, keysym, 1) ? TRUE : FALSE;
+    {
+        /* GTK4 has no repeat flag: a keycode already down is a repeat */
+        int repeat = 0;
+        if (keycode < sizeof self->key_down) {
+            repeat = self->key_down[keycode];
+            self->key_down[keycode] = 1;
+        }
+        return osisession_key_event(self->session, keysym, unicode_of(keyval), 1,
+                                    mods, repeat) ? TRUE : FALSE;
+    }
 }
 
 static gboolean on_key_pressed(GtkEventControllerKey *ctrl, guint keyval,
                                guint keycode, GdkModifierType state,
                                gpointer user_data)
 {
-    OsiWindow *self = user_data;
     (void)ctrl;
-    /* F1 is the console's RESET in the window itself, and Help while
-     * Preferences or a dialog is open */
-    if (keyval == GDK_KEY_F1 && ui_has_keyboard(self) &&
-        !(state & GDK_MODIFIER_MASK & ~GDK_LOCK_MASK)) {
-        osi_help_for(GTK_WINDOW(self));
-        return TRUE;
-    }
-    return osi_window_key(self, keyval, keycode, state, TRUE);
+    return osi_window_key(user_data, keyval, keycode, state, TRUE);
 }
 
-static gboolean on_key_released(GtkEventControllerKey *ctrl, guint keyval,
-                                guint keycode, GdkModifierType state,
-                                gpointer user_data)
+static void on_key_released(GtkEventControllerKey *ctrl, guint keyval,
+                            guint keycode, GdkModifierType state,
+                            gpointer user_data)
 {
     (void)ctrl;
-    return osi_window_key(user_data, keyval, keycode, state, FALSE);
+    osi_window_key(user_data, keyval, keycode, state, FALSE);
 }
 
 void osi_window_release_keys(OsiWindow *self)
 {
     osisession_release_all(self->session);
     memset(self->sysact_down, 0, sizeof self->sysact_down);
+    memset(self->key_down, 0, sizeof self->key_down);
 }
 
 /* Losing focus with keys held would leave the machine believing they are
@@ -247,42 +269,7 @@ static void on_focus_leave(GtkEventControllerFocus *ctrl, gpointer user_data)
     osi_window_release_keys(user_data);
 }
 
-/* ---- the Console menu: labels that follow the bindings ----------------------- */
-
-/* "Reset (F1)": the item's name and whatever key drives its target now (a
- * remap in the Controllers window shows here within a quarter second). The
- * mnemonics are unique across the whole menu. */
-static void item_label(OsiWindow *self, char *dst, int dstsz, const char *name,
-                       int target)
-{
-    osi_binding b = osisession_binding_get(self->session, target);
-    char key[32];
-    if (b.keysym && osisession_keysym_name(b.keysym, key, sizeof key) > 0)
-        g_snprintf(dst, dstsz, "%s (%s)", name, key);
-    else
-        g_snprintf(dst, dstsz, "%s", name);
-}
-
-static void sync_console_menu(OsiWindow *self)
-{
-    char reset[96], all[256];
-
-    item_label(self, reset, sizeof reset, "_Reset", OSI_TARGET_SWITCH(OSI_SW_RESET));
-    g_snprintf(all, sizeof all, "%s", reset);
-
-    if (strcmp(all, self->console_labels) == 0)
-        return;
-    g_strlcpy(self->console_labels, all, sizeof self->console_labels);
-    g_menu_remove_all(self->console_menu);
-    g_menu_append(self->console_menu, "_Pause", "win.pause");
-    g_menu_append(self->console_menu, reset, "win.reset");
-    g_menu_append(self->console_menu, "Reset to _CONFIG", "win.reset-config");
-}
-
 /* ---- messages and file pickers ---------------------------------------------------- */
-
-static void open_cart_path(OsiWindow *self, const char *path);
-static void show_bios_needed(OsiWindow *self, const char *retry);
 
 /* A dialog for anything the user has to read: a toast would vanish before
  * the reason was read, and the reason is the whole point. */
@@ -307,7 +294,7 @@ static GtkFileDialog *file_dialog(const char *title, const char *filter_name,
     GtkFileFilter *all = gtk_file_filter_new();
     int i;
 
-    /* suffixes match case-insensitively: GAME.BIN is as good as game.bin */
+    /* suffixes match case-insensitively: DISK.65D is as good as disk.65d */
     gtk_file_filter_set_name(images, filter_name);
     for (i = 0; suffixes[i]; i++)
         gtk_file_filter_add_suffix(images, suffixes[i]);
@@ -327,233 +314,25 @@ static GtkFileDialog *file_dialog(const char *title, const char *filter_name,
     return dlg;
 }
 
-static const char *const k_cart_exts[] = { "bin", "osi", "zip", NULL };
-static const char *const k_bios_exts[] = { "bin", "rom", "zip", NULL };
-
-static int machine_now(OsiWindow *self)
-{
-    int m = osisession_get_int(self->session, "machine", OSI_MACHINE_OSI);
-    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_OSI;
-}
+static const char *const k_disk_exts[] = { "65d", "os5", "zip", NULL };
+static const char *const k_tape_exts[] = { "bas", "lod", "txt", NULL };
 
 /* ---- the display's shape ------------------------------------------------------------ */
 
-/* The picture's shape from the "aspect" setting and the machine: the PAL pair
- * draws its cells taller, so square pixels are a different shape. */
+/* The picture's shape from the "aspect" and "display_area" settings. */
 static void apply_shape(OsiWindow *self)
 {
     int num = 4, den = 3;
-    osisession_display_aspect(machine_now(self),
+    osisession_display_aspect(osisession_get_int(self->session, "display_area", OSI_AREA_TV),
                               osisession_get_int(self->session, "aspect", 0) != 0,
                               &num, &den);
     osi_display_set_aspect(OSI_DISPLAY(self->display), num, den);
 }
 
-/* ---- Import BIOS ------------------------------------------------------------------- */
-
-/* Imports every path in turn and says what happened, always: that it takes
- * effect at the next power cycle, that a ROM's CRC is not one MAME knows, that
- * nothing here was recognised. A BIOS that was missing is brought in at once:
- * the console is power-cycled onto it, or the cartridge the BIOS rule refused
- * is opened again. Returns the items taken. */
-static int import_paths(OsiWindow *self, GtkWidget *over, char *const *paths, int n,
-                        gboolean apply, const char *retry)
+static const char *base_name(const char *p)
 {
-    GString *log = g_string_new(NULL);
-    const gboolean had = osisession_have_bios(self->session, machine_now(self)) != 0;
-    gboolean failed = FALSE;
-    int total = 0, i;
-
-    for (i = 0; i < n; i++) {
-        char msg[2048];
-        int rc = osisession_rom_import(self->session, paths[i], msg, sizeof msg);
-        if (rc > 0)
-            total += rc;
-        else if (rc < 0)
-            failed = TRUE;
-        if (msg[0])
-            g_string_append_printf(log, "%s%s", log->len ? "\n" : "", msg);
-        else if (rc < 0)
-            g_string_append_printf(log, "%s%s", log->len ? "\n" : "",
-                                   osisession_last_error(self->session));
-    }
-    if (total > 0 && apply && !had &&
-        osisession_have_bios(self->session, machine_now(self))) {
-        if (retry && *retry) {
-            open_cart_path(self, retry);
-            g_string_append(log, "\n\nThe cartridge was opened again with it.");
-        } else if (osisession_restart(self->session) == 0) {
-            g_string_append(log, "\n\nThe console was power-cycled so it takes effect now.");
-        }
-    }
-    show_message(over ? over : GTK_WIDGET(self),
-                 total > 0 ? "BIOS Imported" : failed ? "Cannot Import BIOS" : "Nothing Imported",
-                 log->len ? log->str : "Nothing was recognised.");
-    g_string_free(log, TRUE);
-    return total;
-}
-
-typedef struct {
-    OsiWindow *self;
-    GtkWidget *over;            /* weak: the dialog may be gone by now */
-    gboolean folder, apply;
-    char *retry;
-    void (*done)(int, gpointer);
-    gpointer user_data;
-} ImportCtx;
-
-static void import_ctx_free(ImportCtx *c)
-{
-    if (c->over)
-        g_object_remove_weak_pointer(G_OBJECT(c->over), (gpointer *)&c->over);
-    g_free(c->retry);
-    g_free(c);
-}
-
-static void on_bios_chosen(GObject *src, GAsyncResult *res, gpointer user_data)
-{
-    ImportCtx *c = user_data;
-    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
-    int imported = -1;
-
-    if (c->folder) {
-        g_autoptr(GFile) dir = gtk_file_dialog_select_folder_finish(GTK_FILE_DIALOG(src), res, NULL);
-        char *path = dir ? g_file_get_path(dir) : NULL;
-        if (path)
-            g_ptr_array_add(paths, path);
-    } else {
-        g_autoptr(GListModel) files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, NULL);
-        guint i;
-        for (i = 0; files && i < g_list_model_get_n_items(files); i++) {
-            g_autoptr(GFile) f = g_list_model_get_item(files, i);
-            char *path = g_file_get_path(f);
-            if (path)
-                g_ptr_array_add(paths, path);
-        }
-    }
-    if (paths->len > 0)
-        imported = import_paths(c->self, c->over, (char *const *)paths->pdata,
-                                (int)paths->len, c->apply, c->retry);
-    if (c->done)
-        c->done(imported, c->user_data);
-    g_ptr_array_free(paths, TRUE);
-    import_ctx_free(c);
-}
-
-void osi_window_import_bios(OsiWindow *self, GtkWidget *over, gboolean folder,
-                            gboolean apply, const char *retry,
-                            void (*done)(int imported, gpointer user_data),
-                            gpointer user_data)
-{
-    ImportCtx *c = g_new0(ImportCtx, 1);
-    GtkFileDialog *dlg = file_dialog(folder ? "Import BIOS from a Folder" : "Import BIOS",
-        "BIOS ROMs, or zips of them (*.bin, *.rom, *.zip)", k_bios_exts, NULL);
-
-    c->self = self;
-    c->over = over;
-    if (over)
-        g_object_add_weak_pointer(G_OBJECT(over), (gpointer *)&c->over);
-    c->folder = folder;
-    c->apply = apply;
-    c->retry = g_strdup(retry);
-    c->done = done;
-    c->user_data = user_data;
-    if (folder)
-        gtk_file_dialog_select_folder(dlg, GTK_WINDOW(self), NULL, on_bios_chosen, c);
-    else
-        gtk_file_dialog_open_multiple(dlg, GTK_WINDOW(self), NULL, on_bios_chosen, c);
-    g_object_unref(dlg);
-}
-
-static void action_import_bios(GSimpleAction *a, GVariant *p, gpointer user_data)
-{
-    (void)a; (void)p;
-    osi_window_import_bios(user_data, GTK_WIDGET(user_data), FALSE, TRUE, NULL, NULL, NULL);
-}
-
-static void action_import_bios_folder(GSimpleAction *a, GVariant *p, gpointer user_data)
-{
-    (void)a; (void)p;
-    osi_window_import_bios(user_data, GTK_WIDGET(user_data), TRUE, TRUE, NULL, NULL, NULL);
-}
-
-/* ---- what the running configuration is missing ------------------------------------- */
-
-/* Import BIOS out of the Needs BIOS message: once the console's BIOS is
- * there, carry straight on -- open the refused cartridge again, or (a game
- * CONFIG booted from the network) power-cycle back to CONFIG on the real
- * BIOS, so booting the game again just works. Anything short of that (a
- * folder without it, a bad file) is said in a dialog instead. Help opens the
- * topic and puts the message back, so the Import button is still there. */
-static void on_bios_needed_response(AdwAlertDialog *dlg, const char *response,
-                                    gpointer user_data)
-{
-    OsiWindow *self = user_data;
-    const char *retry = g_object_get_data(G_OBJECT(dlg), "retry");
-
-    if (strcmp(response, "import") == 0) {
-        osi_window_import_bios(self, GTK_WIDGET(self), FALSE, TRUE, retry, NULL, NULL);
-    } else if (strcmp(response, "help") == 0) {
-        osi_help_show(GTK_WINDOW(self), "nobios");
-        show_bios_needed(self, retry);
-    }
-}
-
-/* "This needs the Channel F's BIOS": a Videocart calls the BIOS's routines,
- * and only the real BIOS runs them -- the app's stand-in runs CONFIG and
- * FujiNet apps only. `retry` is a cartridge Open refused (opened again after
- * the import), or NULL for a game CONFIG booted from the network or a call
- * the stand-in does not have. */
-static void show_bios_needed(OsiWindow *self, const char *retry)
-{
-    AdwDialog *dlg;
-    char why[400];
-    GString *body = g_string_new(NULL);
-    GString *tail = g_string_new(NULL);
-    gboolean switched_off = FALSE;
-    int i;
-
-    osisession_missing_reason(self->session, why, sizeof why);
-    if (osisession_get_int(self->session, "bios", OSI_BIOS_AUTO) == OSI_BIOS_STANDIN)
-        for (i = 0; i < osisession_rom_item_count(); i++)
-            if (osisession_rom_item_available(self->session, i))
-                switched_off = TRUE;
-
-    /* the session's reason, when it already says what to do, is the message */
-    if (why[0])
-        g_string_append_printf(body, "%s%s\n\n", why, g_str_has_suffix(why, ".") ? "" : ".");
-    if (!strstr(why, "Import BIOS"))
-        g_string_append(body,
-            "This needs the Channel F's BIOS. Videocarts call it, so only the real one runs "
-            "them; CONFIG and FujiNet apps run without it. ");
-    if (switched_off)
-        g_string_append(body,
-            "A BIOS is imported, but Preferences \xe2\x96\xb8 Machine \xe2\x96\xb8 BIOS is set "
-            "to the app's stand-in. Choose Automatic there.");
-    else {
-        g_string_printf(tail, "%s takes MAME's osi.zip, or the sl31253.rom (or sl90025.rom) "
-                        "and sl31254.rom dumps, or a folder that holds them.",
-                        strstr(why, "Import BIOS") ? "It" : "Import BIOS\xe2\x80\xa6");
-        g_string_append(body, tail->str);
-    }
-
-    dlg = adw_alert_dialog_new("Needs BIOS", body->str);
-    g_string_free(body, TRUE);
-    g_string_free(tail, TRUE);
-    adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dlg),
-                                   "later", "_Not Now",
-                                   "help", "_Help",
-                                   "import", "_Import BIOS\xe2\x80\xa6", NULL);
-    adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dlg), "import",
-                                             ADW_RESPONSE_SUGGESTED);
-    adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dlg), "import");
-    adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dlg), "later");
-    g_object_set_data_full(G_OBJECT(dlg), "retry", g_strdup(retry), g_free);
-    g_signal_connect(dlg, "response", G_CALLBACK(on_bios_needed_response), self);
-    self->needs_bios_shown = TRUE;
-    self->bios_alert = dlg;
-    g_object_add_weak_pointer(G_OBJECT(dlg), (gpointer *)&self->bios_alert);
-    adw_dialog_present(dlg, GTK_WIDGET(self));
+    const char *s = strrchr(p, '/');
+    return s ? s + 1 : p;
 }
 
 const char *osi_window_help_context(OsiWindow *self)
@@ -568,30 +347,26 @@ const char *osi_window_help_context(OsiWindow *self)
             return ctx;
         }
     }
-    if (d && d == self->bios_alert)
-        return "nobios";
     return "main";
 }
 
-static GtkFileDialog *cart_dialog(OsiWindow *self, const char *title)
+/* A toast with a Help button that opens the topic for what it announces. */
+static void toast_with_help(OsiWindow *self, const char *text, const char *action)
 {
-    const char *cart = osisession_cart_path(self->session);
-    g_autofree char *dir = cart && *cart ? g_path_get_dirname(cart) : NULL;
-    /* where the last cartridge came from: the next one is usually beside it */
-    return file_dialog(title, "Channel F cartridges (*.bin, *.osi, *.zip)", k_cart_exts, dir);
+    AdwToast *t = adw_toast_new(text);
+    adw_toast_set_button_label(t, "Help");
+    adw_toast_set_action_name(t, action);
+    adw_toast_overlay_add_toast(ADW_TOAST_OVERLAY(self->toast_overlay), t);
 }
 
 /* The gamepad thread cannot call into GTK; it posts system actions and this
  * timer takes them. It also watches for gamepads coming and going, and says
- * so: a pad that drops off Bluetooth mid-game should not be a mystery. And
- * it watches for the stand-in meeting a game it cannot run (CONFIG booted
- * one from the network with no BIOS imported): one message per time that
- * happens. */
+ * so: a pad that drops off Bluetooth mid-game should not be a mystery. */
+static gboolean update_status(gpointer user_data);
+
 static gboolean sysact_drain_tick(gpointer user_data)
 {
     OsiWindow *self = user_data;
-    GAction *pause = g_action_map_lookup_action(G_ACTION_MAP(self), "pause");
-    const gboolean paused = osisession_is_paused(self->session) != 0;
     unsigned gen;
     int sa;
     while (osisession_sysaction_take(self->session, &sa))
@@ -604,52 +379,72 @@ static gboolean sysact_drain_tick(gpointer user_data)
         if (osisession_gamepad_last_event(self->session, text, sizeof text) > 0)
             osi_window_toast(self, text);
     }
-
-    if (osisession_needs_bios(self->session)) {
-        if (!self->needs_bios_shown)
-            show_bios_needed(self, NULL);
-    } else {
-        self->needs_bios_shown = FALSE;
-    }
-    sync_console_menu(self);
-    /* the session pauses too (the debugger's Run/Stop is separate): the menu's
-     * check follows it */
-    if (pause) {
-        g_autoptr(GVariant) state = g_action_get_state(pause);
-        if (g_variant_get_boolean(state) != paused)
-            g_simple_action_set_state(G_SIMPLE_ACTION(pause), g_variant_new_boolean(paused));
-    }
+    update_status(self);
     return G_SOURCE_CONTINUE;
 }
 
 /* ---- status --------------------------------------------------------------- */
 
+static void sync_state(OsiWindow *self, const char *name, GVariant *state)
+{
+    GAction *a = g_action_map_lookup_action(G_ACTION_MAP(self), name);
+    g_autoptr(GVariant) cur = a ? g_action_get_state(a) : NULL;
+    if (a && cur && !g_variant_equal(cur, state))
+        g_simple_action_set_state(G_SIMPLE_ACTION(a), state);
+    else
+        g_variant_unref(g_variant_ref_sink(state));
+}
+
 static gboolean update_status(gpointer user_data)
 {
     OsiWindow *self = user_data;
-    char text[1200], st[160];
-    gboolean on = FALSE;
+    char text[300], st[160], tape[96] = "", paste[64] = "";
+    gboolean on = FALSE, lock = FALSE;
+    int mode = OSI_KEYMODE_TYPING;
 
     if (!osisession_is_running(self->session)) {
         g_snprintf(text, sizeof text, "Stopped");
     } else {
-        const char *cart = osisession_cart_path(self->session);
-        const char *slash = cart ? strrchr(cart, '/') : NULL;
-        int link = osisession_cart_link_up(self->session);
-        osisession_cart_status(self->session, st, sizeof st);
+        int link = osisession_card_link_up(self->session);
+        osi_tape_state ts;
+        int pending;
+
+        osisession_card_status(self->session, st, sizeof st);
         on = link == 1;
-        if (cart && *cart)
-            g_snprintf(text, sizeof text, "%s \xe2\x80\x94 FujiNet %s",
-                       slash ? slash + 1 : cart, st);
-        else
-            g_snprintf(text, sizeof text, "FujiNet %s", st);
+        g_snprintf(text, sizeof text, "FujiNet %s", st);
         if (osisession_is_paused(self->session)) {
-            char paused[1200];
+            char paused[300];
             g_snprintf(paused, sizeof paused, "Paused \xe2\x80\x94 %s", text);
             g_strlcpy(text, paused, sizeof text);
         }
+        lock = osisession_shift_lock(self->session) != 0;
+        mode = osisession_key_mode(self->session);
+        osisession_tape_state(self->session, &ts);
+        if (ts.playing)
+            g_snprintf(tape, sizeof tape, "Tape: playing %u%%",
+                       ts.len ? (unsigned)((guint64)ts.pos * 100 / ts.len) : 0);
+        else if (ts.recording)
+            g_snprintf(tape, sizeof tape, "Tape: recording %u bytes", ts.recorded);
+        else if (ts.recorded)
+            g_snprintf(tape, sizeof tape, "Tape: %u bytes recorded", ts.recorded);
+        pending = osisession_paste_pending(self->session);
+        if (pending > 0)
+            g_snprintf(paste, sizeof paste, "Pasting: %d left", pending);
     }
     gtk_label_set_text(GTK_LABEL(self->status), text);
+    gtk_label_set_text(GTK_LABEL(self->tape_label), tape);
+    gtk_widget_set_visible(self->tape_label, tape[0] != 0);
+    gtk_label_set_text(GTK_LABEL(self->paste_label), paste);
+    gtk_widget_set_visible(self->paste_label, paste[0] != 0);
+    gtk_label_set_text(GTK_LABEL(self->mode_label),
+                       mode == OSI_KEYMODE_POSITIONAL ? "Positional keys" : "Typing keys");
+    if (lock) {
+        gtk_widget_add_css_class(self->lock_pill, "osi-accent");
+        gtk_widget_remove_css_class(self->lock_pill, "dim-label");
+    } else {
+        gtk_widget_remove_css_class(self->lock_pill, "osi-accent");
+        gtk_widget_add_css_class(self->lock_pill, "dim-label");
+    }
     if (on) {
         gtk_widget_add_css_class(self->status_dot, "osi-dot-on");
         gtk_widget_remove_css_class(self->status_dot, "osi-dot-off");
@@ -657,106 +452,79 @@ static gboolean update_status(gpointer user_data)
         gtk_widget_add_css_class(self->status_dot, "osi-dot-off");
         gtk_widget_remove_css_class(self->status_dot, "osi-dot-on");
     }
+    /* the menu's checks follow the session */
+    sync_state(self, "pause", g_variant_new_boolean(osisession_is_paused(self->session) != 0));
+    sync_state(self, "shift-lock", g_variant_new_boolean(lock));
+    sync_state(self, "key-mode",
+               g_variant_new_string(mode == OSI_KEYMODE_POSITIONAL ? "positional" : "typing"));
     return G_SOURCE_CONTINUE;
 }
 
-/* ---- cartridges --------------------------------------------------------------- */
+/* ---- media -------------------------------------------------------------------- */
 
-static const char *base_name(const char *p)
-{
-    const char *s = strrchr(p, '/');
-    return s ? s + 1 : p;
-}
-
-/* A cartridge the console cannot map says why in a dialog. A game refused
- * for want of the BIOS gets the message that offers to import one instead. */
-static void open_cart_path(OsiWindow *self, const char *path)
-{
-    char msg[1200];
-    if (osisession_load_cart(self->session, path) != 0) {
-        if (osisession_needs_bios(self->session)) {
-            show_bios_needed(self, path);
-            return;
-        }
-        show_message(GTK_WIDGET(self), "Cannot Open Cartridge",
-                     osisession_last_error(self->session));
-        return;
-    }
-    g_snprintf(msg, sizeof msg, "Running %s", base_name(path));
-    osi_window_toast(self, msg);
-}
-
-/* A dropped file: a BIOS dump is imported (the ROM test comes first: dumps
- * are .bin and .rom too, and are recognised by size and CRC, not by name), a
- * cartridge is copied to the cartridge folder and run, anything else goes to
- * FujiNet's SD folder. */
+/* A dropped or command-line file: a disk image goes to FujiNet's SD folder, a
+ * tape file plays on the cassette, anything else lands in the SD folder. */
 void osi_window_load_media(OsiWindow *self, const char *path)
 {
-    char dest[1024];
+    char dest[1024], msg[1300];
 
-    if (osisession_media_is_rom(path)) {
-        char *paths[1] = { (char *)path };
-        import_paths(self, GTK_WIDGET(self), paths, 1, TRUE, NULL);
-        return;
-    }
     if (osisession_import_media(self->session, path, dest, sizeof dest) != 0) {
         osi_window_toast(self, osisession_last_error(self->session));
         return;
     }
-    if (osisession_media_is_cartridge(path))
-        open_cart_path(self, dest);
-    else
-        osi_window_toast(self, "Copied to FujiNet's SD folder \xe2\x80\x94 mount it "
-                               "from the CONFIG client");
-}
-
-static void on_cart_chosen(GObject *src, GAsyncResult *res, gpointer user_data)
-{
-    OsiWindow *self = user_data;
-    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
-    g_autofree char *path = NULL;
-    if (!file) return;
-    path = g_file_get_path(file);
-    if (path) open_cart_path(self, path);
-}
-
-static void action_open(GSimpleAction *a, GVariant *p, gpointer user_data)
-{
-    OsiWindow *self = user_data;
-    GtkFileDialog *dlg = cart_dialog(self, "Open Cartridge");
-    (void)a; (void)p;
-    gtk_file_dialog_open(dlg, GTK_WINDOW(self), NULL, on_cart_chosen, self);
-    g_object_unref(dlg);
-}
-
-static void on_sd_chosen(GObject *src, GAsyncResult *res, gpointer user_data)
-{
-    OsiWindow *self = user_data;
-    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
-    g_autofree char *path = NULL;
-    char dest[1024], msg[1200];
-    if (!file) return;
-    path = g_file_get_path(file);
-    if (!path) return;
-    if (osisession_import_cart_to_sd(self->session, path, dest, sizeof dest) != 0) {
-        osi_window_toast(self, osisession_last_error(self->session));
-        return;
+    if (osisession_media_is_tape(path)) {
+        g_snprintf(msg, sizeof msg, "Playing %s on the cassette", base_name(path));
+        toast_with_help(self, msg, "win.help-cassette");
+    } else if (osisession_media_is_disk(path)) {
+        g_snprintf(msg, sizeof msg, "Copied to %s \xe2\x80\x94 mount it from CONFIG", dest);
+        toast_with_help(self, msg, "win.help-import");
+    } else {
+        g_snprintf(msg, sizeof msg, "Copied to %s", dest);
+        osi_window_toast(self, msg);
     }
-    g_snprintf(msg, sizeof msg, "Copied to %s \xe2\x80\x94 boot it from the "
-               "CONFIG client", dest);
-    osi_window_toast(self, msg);
+}
+
+static void on_disks_chosen(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    g_autoptr(GListModel) files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(src), res, NULL);
+    guint i, n = files ? g_list_model_get_n_items(files) : 0, ok = 0;
+    char dest[1024] = "", msg[1300];
+
+    for (i = 0; i < n; i++) {
+        g_autoptr(GFile) f = g_list_model_get_item(files, i);
+        g_autofree char *path = g_file_get_path(f);
+        char d[1024];
+        if (!path)
+            continue;
+        if (osisession_import_disk_to_sd(self->session, path, d, sizeof d) != 0) {
+            osi_window_toast(self, osisession_last_error(self->session));
+            continue;
+        }
+        g_strlcpy(dest, d, sizeof dest);
+        ok++;
+    }
+    if (!ok)
+        return;
+    if (ok == 1)
+        g_snprintf(msg, sizeof msg, "Copied to %s \xe2\x80\x94 mount it from CONFIG", dest);
+    else
+        g_snprintf(msg, sizeof msg, "%u disks copied to FujiNet's SD folder \xe2\x80\x94 "
+                   "mount them from CONFIG", ok);
+    toast_with_help(self, msg, "win.help-import");
 }
 
 static void action_import_sd(GSimpleAction *a, GVariant *p, gpointer user_data)
 {
     OsiWindow *self = user_data;
-    GtkFileDialog *dlg = cart_dialog(self, "Import Cartridge to SD");
+    GtkFileDialog *dlg = file_dialog("Import Disk to SD",
+        "OS-65D disks (*.65d, *.os5, *.zip)", k_disk_exts, NULL);
     (void)a; (void)p;
-    gtk_file_dialog_open(dlg, GTK_WINDOW(self), NULL, on_sd_chosen, self);
+    gtk_file_dialog_open_multiple(dlg, GTK_WINDOW(self), NULL, on_disks_chosen, self);
     g_object_unref(dlg);
 }
 
-/* Media > Open SD Folder: FujiNet's SD folder in the file manager. */
+/* File > Open SD Folder: FujiNet's SD folder in the file manager. */
 static void action_open_sd(GSimpleAction *a, GVariant *p, gpointer user_data)
 {
     OsiWindow *self = user_data;
@@ -774,12 +542,74 @@ static void action_open_sd(GSimpleAction *a, GVariant *p, gpointer user_data)
     g_object_unref(launcher);
 }
 
-static void action_eject(GSimpleAction *a, GVariant *p, gpointer user_data)
+static void on_tape_chosen(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    g_autoptr(GFile) file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(src), res, NULL);
+    g_autofree char *path = file ? g_file_get_path(file) : NULL;
+    char msg[1300];
+    if (!path)
+        return;
+    if (osisession_tape_play(self->session, path) != 0) {
+        osi_window_toast(self, osisession_last_error(self->session));
+        return;
+    }
+    g_snprintf(msg, sizeof msg, "Playing %s on the cassette", base_name(path));
+    toast_with_help(self, msg, "win.help-cassette");
+}
+
+static void action_tape_play(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    GtkFileDialog *dlg = file_dialog("Play Tape",
+        "BASIC listings and monitor loads (*.bas, *.lod, *.txt)", k_tape_exts, NULL);
+    (void)a; (void)p;
+    gtk_file_dialog_open(dlg, GTK_WINDOW(self), NULL, on_tape_chosen, self);
+    g_object_unref(dlg);
+}
+
+static void action_tape_record(GSimpleAction *a, GVariant *p, gpointer user_data)
 {
     OsiWindow *self = user_data;
     (void)a; (void)p;
-    osisession_eject(self->session);
-    osi_window_toast(self, "Cartridge ejected \xe2\x80\x94 back to CONFIG");
+    osisession_tape_record(self->session);
+    toast_with_help(self, "Recording: type SAVE, then Cassette \xe2\x96\xb8 Stop",
+                    "win.help-cassette");
+}
+
+static void action_tape_stop(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    (void)a; (void)p;
+    osisession_tape_stop(self->session);
+    osi_window_toast(self, "Cassette stopped");
+}
+
+static void on_tape_saved(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    g_autoptr(GFile) file = gtk_file_dialog_save_finish(GTK_FILE_DIALOG(src), res, NULL);
+    g_autofree char *path = file ? g_file_get_path(file) : NULL;
+    char msg[1300];
+    if (!path)
+        return;
+    if (osisession_tape_save(self->session, path) != 0) {
+        osi_window_toast(self, osisession_last_error(self->session));
+        return;
+    }
+    g_snprintf(msg, sizeof msg, "Saved the recording to %s", base_name(path));
+    osi_window_toast(self, msg);
+}
+
+static void action_tape_save(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    GtkFileDialog *dlg = file_dialog("Save Recording",
+        "BASIC listings (*.bas, *.txt)", k_tape_exts, NULL);
+    (void)a; (void)p;
+    gtk_file_dialog_set_initial_name(dlg, "recording.bas");
+    gtk_file_dialog_save(dlg, GTK_WINDOW(self), NULL, on_tape_saved, self);
+    g_object_unref(dlg);
 }
 
 static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x,
@@ -795,34 +625,100 @@ static gboolean on_drop(GtkDropTarget *t, const GValue *value, double x,
     return TRUE;
 }
 
-/* ---- the console and actions ---------------------------------------------- */
+/* ---- Edit: copy and paste ------------------------------------------------------ */
 
-static void action_pause(GSimpleAction *a, GVariant *p, gpointer user_data)
+static void action_copy_text(GSimpleAction *a, GVariant *p, gpointer user_data)
 {
     OsiWindow *self = user_data;
-    g_autoptr(GVariant) state = g_action_get_state(G_ACTION(a));
-    gboolean on = !g_variant_get_boolean(state);
-    (void)p;
-    g_simple_action_set_state(a, g_variant_new_boolean(on));
+    char text[8192];
+    (void)a; (void)p;
+    if (osisession_screen_text(self->session, text, sizeof text) <= 0) {
+        osi_window_toast(self, "Nothing to copy");
+        return;
+    }
+    gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(self)), text);
+    osi_window_toast(self, "Screen text copied");
+}
+
+static void on_paste_text(GObject *src, GAsyncResult *res, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    g_autofree char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, NULL);
+    char msg[96];
+    int n;
+    if (!text || !*text) {
+        osi_window_toast(self, "The clipboard has no text");
+        return;
+    }
+    n = osisession_paste(self->session, text);
+    g_snprintf(msg, sizeof msg, "Pasting %d characters", n);
+    osi_window_toast(self, msg);
+}
+
+static void action_paste(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    (void)a; (void)p;
+    gdk_clipboard_read_text_async(gtk_widget_get_clipboard(GTK_WIDGET(self)), NULL,
+                                  on_paste_text, self);
+}
+
+static void action_cancel_paste(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    (void)a; (void)p;
+    osisession_paste_cancel(self->session);
+    osi_window_toast(self, "Paste cancelled");
+}
+
+/* ---- the machine and actions ------------------------------------------------- */
+
+static void action_break(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    (void)a; (void)p;
+    osisession_break(self->session);
+}
+
+static void action_power_cycle(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    (void)a; (void)p;
+    restart_session(user_data);
+}
+
+static void action_pause(GSimpleAction *a, GVariant *value, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    gboolean on = g_variant_get_boolean(value);
+    g_simple_action_set_state(a, value);
     osisession_set_paused(self->session, on);
     update_status(self);
 }
 
-/* The console's RESET key from the menu: the session holds it for a few
- * frames, long enough for the console to see it (it samples the keys once a
- * frame). It resets the F8 only: the cartridge keeps what it has, and a
- * FujiNet app restarts from the cartridge's current image. */
-static void action_reset(GSimpleAction *a, GVariant *p, gpointer user_data)
+static void action_shift_lock(GSimpleAction *a, GVariant *value, gpointer user_data)
 {
     OsiWindow *self = user_data;
-    (void)a; (void)p;
-    osisession_reset(self->session);
+    (void)a;
+    /* a latch: each press toggles it (the status poll sets the check) */
+    if (g_variant_get_boolean(value) != (osisession_shift_lock(self->session) != 0)) {
+        osisession_press(self->session, OSI_TARGET_SHIFT_LOCK, 1);
+        osisession_press(self->session, OSI_TARGET_SHIFT_LOCK, 0);
+    }
+    update_status(self);
 }
 
-static void action_reset_config(GSimpleAction *a, GVariant *p, gpointer user_data)
+static void action_key_mode(GSimpleAction *a, GVariant *value, gpointer user_data)
 {
-    (void)a; (void)p;
-    osi_window_run_sysaction(user_data, OSI_SYSACT_RESET_CONFIG);
+    OsiWindow *self = user_data;
+    const char *m = g_variant_get_string(value, NULL);
+    g_simple_action_set_state(a, value);
+    osisession_set_key_mode(self->session,
+                            strcmp(m, "positional") == 0 ? OSI_KEYMODE_POSITIONAL
+                                                         : OSI_KEYMODE_TYPING);
+    osisession_set_int(self->session, "key_mode",
+                       strcmp(m, "positional") == 0 ? OSI_KEYMODE_POSITIONAL
+                                                    : OSI_KEYMODE_TYPING);
+    update_status(self);
 }
 
 static void action_controllers(GSimpleAction *a, GVariant *p, gpointer user_data)
@@ -880,12 +776,26 @@ static void action_fujinet_log(GSimpleAction *a, GVariant *p, gpointer user_data
 static void restart_session(OsiWindow *self)
 {
     if (osisession_restart(self->session) != 0) {
-        show_message(GTK_WIDGET(self), "The Console Did Not Start",
+        show_message(GTK_WIDGET(self), "The C1P Did Not Start",
+                     osisession_last_error(self->session));
+        return;
+    }
+    /* the picture may be another size now */
+    apply_shape(self);
+    osi_window_toast(self, "Power cycled");
+}
+
+static void action_fujinet_restart(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    OsiWindow *self = user_data;
+    (void)a; (void)p;
+    if (osisession_restart(self->session) != 0) {
+        show_message(GTK_WIDGET(self), "FujiNet Did Not Restart",
                      osisession_last_error(self->session));
         return;
     }
     apply_shape(self);
-    osi_window_toast(self, "Machine options applied (power cycled)");
+    osi_window_toast(self, "FujiNet restarted (the C1P was power cycled with it)");
 }
 
 static void action_prefs(GSimpleAction *a, GVariant *p, gpointer user_data)
@@ -899,6 +809,24 @@ static void action_quit(GSimpleAction *a, GVariant *p, gpointer user_data)
 {
     (void)a; (void)p;
     gtk_window_close(GTK_WINDOW(user_data));
+}
+
+static void action_help_import(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    (void)a; (void)p;
+    osi_help_show(GTK_WINDOW(user_data), "import-sd");
+}
+
+static void action_help_cassette(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    (void)a; (void)p;
+    osi_help_show(GTK_WINDOW(user_data), "cassette");
+}
+
+static void action_help_main(GSimpleAction *a, GVariant *p, gpointer user_data)
+{
+    (void)a; (void)p;
+    osi_help_show(GTK_WINDOW(user_data), "main");
 }
 
 static void action_about(GSimpleAction *a, GVariant *p, gpointer user_data)
@@ -917,51 +845,24 @@ static void action_about(GSimpleAction *a, GVariant *p, gpointer user_data)
         "https://github.com/FujiNetWIFI/fujinet-go-osi-desktop/issues");
     adw_about_dialog_set_license_type(ADW_ABOUT_DIALOG(about), GTK_LICENSE_GPL_3_0);
     adw_about_dialog_set_comments(ADW_ABOUT_DIALOG(about),
-        "Fairchild Channel F with a built-in FujiNet cartridge. The console is "
-        "MAME's Channel F driver (the Fairchild F8 processor, BSD-3-Clause and "
-        "GPL-2.0-or-later) transposed to C; the FujiNet firmware and the "
-        "cartridge are by Thomas Cherryhomes and the FujiNet contributors "
-        "(GPL-3.0-or-later). No BIOS is included: import your own.");
+        "An Ohio Scientific Challenger 1P with the FujiNet card on J1. The "
+        "machine is the Model 600 board's NMOS 6502, its screen, keyboard and "
+        "cassette, the optional Model 630 colour expander and the card's RAM, "
+        "floppy controller and FujiNet pipe. The FujiNet firmware and the card "
+        "are by Thomas Cherryhomes and the FujiNet contributors "
+        "(GPL-3.0-or-later). The C1P's ROMs are built in.");
     adw_dialog_present(about, GTK_WIDGET(self));
-}
-
-static void action_aspect(GSimpleAction *a, GVariant *p, gpointer user_data)
-{
-    OsiWindow *self = user_data;
-    g_autoptr(GVariant) state = g_action_get_state(G_ACTION(a));
-    gboolean tv = !g_variant_get_boolean(state);
-    (void)p;
-    g_simple_action_set_state(a, g_variant_new_boolean(tv));
-    /* "aspect": 0 = the television's 4:3, 1 = square pixels */
-    osisession_set_int(self->session, "aspect", tv ? 0 : 1);
-    apply_shape(self);
-}
-
-static void action_smooth(GSimpleAction *a, GVariant *p, gpointer user_data)
-{
-    OsiWindow *self = user_data;
-    g_autoptr(GVariant) state = g_action_get_state(G_ACTION(a));
-    gboolean sm = !g_variant_get_boolean(state);
-    (void)p;
-    g_simple_action_set_state(a, g_variant_new_boolean(sm));
-    osi_display_set_smooth(OSI_DISPLAY(self->display), sm);
-    osisession_set_int(self->session, "smooth", sm ? 1 : 0);
 }
 
 void osi_window_apply_aspect(OsiWindow *self, int aspect)
 {
-    GAction *a = g_action_map_lookup_action(G_ACTION_MAP(self), "tv-aspect");
+    (void)aspect;
     apply_shape(self);
-    if (a)
-        g_simple_action_set_state(G_SIMPLE_ACTION(a), g_variant_new_boolean(aspect == 0));
 }
 
 void osi_window_apply_smooth(OsiWindow *self, gboolean smooth)
 {
-    GAction *a = g_action_map_lookup_action(G_ACTION_MAP(self), "smooth");
     osi_display_set_smooth(OSI_DISPLAY(self->display), smooth);
-    if (a)
-        g_simple_action_set_state(G_SIMPLE_ACTION(a), g_variant_new_boolean(smooth));
 }
 
 /* app.help: every window's Ctrl+Shift+H, for what it shows. Not a cast of
@@ -977,74 +878,99 @@ static const GActionEntry app_actions[] = {
 };
 
 static const GActionEntry win_actions[] = {
-    { "open", action_open, NULL, NULL, NULL, { 0 } },
-    { "eject", action_eject, NULL, NULL, NULL, { 0 } },
     { "import-sd", action_import_sd, NULL, NULL, NULL, { 0 } },
     { "open-sd", action_open_sd, NULL, NULL, NULL, { 0 } },
-    { "import-bios", action_import_bios, NULL, NULL, NULL, { 0 } },
-    { "import-bios-folder", action_import_bios_folder, NULL, NULL, NULL, { 0 } },
-    { "pause", action_pause, NULL, "false", NULL, { 0 } },
-    { "reset", action_reset, NULL, NULL, NULL, { 0 } },
-    { "reset-config", action_reset_config, NULL, NULL, NULL, { 0 } },
+    { "tape-play", action_tape_play, NULL, NULL, NULL, { 0 } },
+    { "tape-record", action_tape_record, NULL, NULL, NULL, { 0 } },
+    { "tape-stop", action_tape_stop, NULL, NULL, NULL, { 0 } },
+    { "tape-save", action_tape_save, NULL, NULL, NULL, { 0 } },
+    { "copy-text", action_copy_text, NULL, NULL, NULL, { 0 } },
+    { "paste", action_paste, NULL, NULL, NULL, { 0 } },
+    { "cancel-paste", action_cancel_paste, NULL, NULL, NULL, { 0 } },
+    { "break", action_break, NULL, NULL, NULL, { 0 } },
+    { "power-cycle", action_power_cycle, NULL, NULL, NULL, { 0 } },
+    { "pause", NULL, NULL, "false", action_pause, { 0 } },
+    { "shift-lock", NULL, NULL, "false", action_shift_lock, { 0 } },
+    { "key-mode", NULL, "s", "'typing'", action_key_mode, { 0 } },
     { "controllers", action_controllers, NULL, NULL, NULL, { 0 } },
     { "debugger", action_debugger, NULL, NULL, NULL, { 0 } },
     { "fullscreen", action_fullscreen, NULL, NULL, NULL, { 0 } },
-    { "tv-aspect", action_aspect, NULL, "true", NULL, { 0 } },
-    { "smooth", action_smooth, NULL, "false", NULL, { 0 } },
     { "fujinet-config", action_fujinet_config, NULL, NULL, NULL, { 0 } },
     { "fujinet-log", action_fujinet_log, NULL, NULL, NULL, { 0 } },
+    { "fujinet-restart", action_fujinet_restart, NULL, NULL, NULL, { 0 } },
     { "prefs", action_prefs, NULL, NULL, NULL, { 0 } },
+    { "help-main", action_help_main, NULL, NULL, NULL, { 0 } },
+    { "help-import", action_help_import, NULL, NULL, NULL, { 0 } },
+    { "help-cassette", action_help_cassette, NULL, NULL, NULL, { 0 } },
     { "about", action_about, NULL, NULL, NULL, { 0 } },
     { "quit", action_quit, NULL, NULL, NULL, { 0 } },
 };
 
 /* ---- construction --------------------------------------------------------- */
 
-static GMenu *build_menu(OsiWindow *self)
+static GMenuItem *mode_item(const char *label, const char *value)
+{
+    GMenuItem *it = g_menu_item_new(label, NULL);
+    g_menu_item_set_action_and_target(it, "win.key-mode", "s", value);
+    return it;
+}
+
+static GMenu *build_menu(void)
 {
     GMenu *menu = g_menu_new();
-    GMenu *cart = g_menu_new();
-    GMenu *bios = g_menu_new();
-    GMenu *view = g_menu_new();
-    GMenu *fuji = g_menu_new();
-    GMenu *app = g_menu_new();
+    GMenu *file = g_menu_new(), *tape = g_menu_new(), *edit = g_menu_new();
+    GMenu *mach = g_menu_new(), *keys = g_menu_new(), *view = g_menu_new();
+    GMenu *fuji = g_menu_new(), *help = g_menu_new(), *quit = g_menu_new();
+    GMenuItem *it;
 
-    g_menu_append(cart, "_Open Cartridge\xe2\x80\xa6", "win.open");
-    g_menu_append(cart, "E_ject Cartridge", "win.eject");
-    g_menu_append(cart, "Import Cartridge to _SD\xe2\x80\xa6", "win.import-sd");
-    g_menu_append(cart, "Open SD Fol_der", "win.open-sd");
-    g_menu_append_section(menu, NULL, G_MENU_MODEL(cart));
+    g_menu_append(file, "_Import Disk to SD\xe2\x80\xa6", "win.import-sd");
+    g_menu_append(file, "Open SD Fol_der", "win.open-sd");
+    g_menu_append(tape, "_Play Tape\xe2\x80\xa6", "win.tape-play");
+    g_menu_append(tape, "_Record", "win.tape-record");
+    g_menu_append(tape, "S_top", "win.tape-stop");
+    g_menu_append(tape, "_Save Recording\xe2\x80\xa6", "win.tape-save");
+    g_menu_append_submenu(file, "_Cassette", G_MENU_MODEL(tape));
+    g_menu_append(quit, "_Quit", "win.quit");
+    g_menu_append_section(file, NULL, G_MENU_MODEL(quit));
 
-    g_menu_append(bios, "Import _BIOS\xe2\x80\xa6", "win.import-bios");
-    g_menu_append(bios, "Import BIOS from a _Folder\xe2\x80\xa6", "win.import-bios-folder");
-    g_menu_append_section(menu, NULL, G_MENU_MODEL(bios));
+    g_menu_append(edit, "Copy Screen _Text", "win.copy-text");
+    g_menu_append(edit, "_Paste", "win.paste");
+    g_menu_append(edit, "_Cancel Paste", "win.cancel-paste");
 
-    /* filled (and kept current) by sync_console_menu */
-    self->console_menu = g_menu_new();
-    g_menu_append_section(menu, "Console", G_MENU_MODEL(self->console_menu));
+    g_menu_append(mach, "_Break (Pause)", "win.break");
+    g_menu_append(mach, "Power C_ycle", "win.power-cycle");
+    g_menu_append(mach, "_Pause", "win.pause");
+    g_menu_append(mach, "_SHIFT LOCK", "win.shift-lock");
+    it = mode_item("_Typing keys", "typing");
+    g_menu_append_item(keys, it);
+    g_object_unref(it);
+    it = mode_item("P_ositional keys", "positional");
+    g_menu_append_item(keys, it);
+    g_object_unref(it);
+    g_menu_append_section(mach, NULL, G_MENU_MODEL(keys));
+    g_menu_append(mach, "Pr_eferences\xe2\x80\xa6", "win.prefs");
 
-    g_menu_append(view, "Con_trollers (F9)", "win.controllers");
+    g_menu_append(view, "_Controllers (F9)", "win.controllers");
     g_menu_append(view, "_Debugger (F12)", "win.debugger");
-    g_menu_append(view, "T_V Aspect", "win.tv-aspect");
-    g_menu_append(view, "S_mooth Scaling", "win.smooth");
-    g_menu_append(view, "F_ullscreen (F11)", "win.fullscreen");
-    g_menu_append_section(menu, NULL, G_MENU_MODEL(view));
+    g_menu_append(view, "_Full Screen (F11)", "win.fullscreen");
 
-    g_menu_append(fuji, "FujiNet _Web UI", "win.fujinet-config");
+    g_menu_append(fuji, "Open _Web UI", "win.fujinet-config");
     g_menu_append(fuji, "Console _Log", "win.fujinet-log");
-    g_menu_append_section(menu, "FujiNet", G_MENU_MODEL(fuji));
+    g_menu_append(fuji, "_Restart FujiNet", "win.fujinet-restart");
 
-    g_menu_append(app, "Pr_eferences", "win.prefs");
-    g_menu_append(app, "_Help", "app.help");
-    g_menu_append(app, "_About FujiNet Go OSI", "win.about");
-    g_menu_append(app, "_Quit", "win.quit");
-    g_menu_append_section(menu, NULL, G_MENU_MODEL(app));
+    g_menu_append(help, "_Help (F1)", "app.help");
+    g_menu_append(help, "_About FujiNet Go OSI", "win.about");
 
-    g_object_unref(cart);
-    g_object_unref(bios);
-    g_object_unref(view);
-    g_object_unref(fuji);
-    g_object_unref(app);
+    g_menu_append_submenu(menu, "_File", G_MENU_MODEL(file));
+    g_menu_append_submenu(menu, "_Edit", G_MENU_MODEL(edit));
+    g_menu_append_submenu(menu, "_Machine", G_MENU_MODEL(mach));
+    g_menu_append_submenu(menu, "_View", G_MENU_MODEL(view));
+    g_menu_append_submenu(menu, "Fuji_Net", G_MENU_MODEL(fuji));
+    g_menu_append_submenu(menu, "_Help", G_MENU_MODEL(help));
+
+    g_object_unref(file); g_object_unref(tape); g_object_unref(edit);
+    g_object_unref(mach); g_object_unref(keys); g_object_unref(view);
+    g_object_unref(fuji); g_object_unref(help); g_object_unref(quit);
     return menu;
 }
 
@@ -1059,10 +985,6 @@ static void osi_window_dispose(GObject *object)
         g_source_remove(self->sysact_id);
         self->sysact_id = 0;
     }
-    if (self->bios_alert)
-        g_object_remove_weak_pointer(G_OBJECT(self->bios_alert), (gpointer *)&self->bios_alert);
-    self->bios_alert = NULL;
-    g_clear_object(&self->console_menu);
     G_OBJECT_CLASS(osi_window_parent_class)->dispose(object);
 }
 
@@ -1079,18 +1001,20 @@ static void osi_window_init(OsiWindow *self)
 GtkWidget *osi_window_new(AdwApplication *app, osisession *session)
 {
     OsiWindow *self = g_object_new(OSI_TYPE_WINDOW, "application", app, NULL);
-    GtkWidget *header, *menu_button, *toolbar, *status_box;
+    GtkWidget *header, *menu_button, *toolbar, *status_box, *spacer;
     GtkEventController *keys, *focus;
     g_autoptr(GMenu) menu = NULL;
+    int num = 4, den = 3;
 
     self->session = session;
     osi_install_accent_css();
 
     gtk_window_set_title(GTK_WINDOW(self), "FujiNet Go OSI");
     gtk_window_set_icon_name(GTK_WINDOW(self), osi_icon_name());
-    /* The picture at the television's 4:3, 3x the 232-line frame's height
-     * (696) wide at 4:3 = 928 x 696 under the header bar. */
-    gtk_window_set_default_size(GTK_WINDOW(self), 928, 696 + 46);
+    osisession_display_aspect(osisession_get_int(session, "display_area", OSI_AREA_TV),
+                              osisession_get_int(session, "aspect", 0) != 0, &num, &den);
+    /* the picture 960 wide under the header and the status bar */
+    gtk_window_set_default_size(GTK_WINDOW(self), 960, 960 * den / num + 46 + 40);
 
     g_action_map_add_action_entries(G_ACTION_MAP(self), win_actions,
                                     G_N_ELEMENTS(win_actions), self);
@@ -1099,19 +1023,23 @@ GtkWidget *osi_window_new(AdwApplication *app, osisession *session)
                                         G_N_ELEMENTS(app_actions), app);
     {
         static const char *const prefs_accels[] = { "<Control>comma", NULL };
-        static const char *const open_accels[] = { "<Control>o", NULL };
-        static const char *const reboot_accels[] = { "<Control>r", NULL };
-        static const char *const quit_accels[] = { "<Control>q", NULL };
+        static const char *const import_accels[] = { "<Control><Shift>i", NULL };
+        static const char *const copy_accels[] = { "<Control><Shift>c", NULL };
+        static const char *const paste_accels[] = { "<Control><Shift>v", NULL };
+        static const char *const cycle_accels[] = { "<Control><Shift>r", NULL };
+        static const char *const quit_accels[] = { "<Control><Shift>q", NULL };
         static const char *const help_accels[] = { "<Control><Shift>h", NULL };
         gtk_application_set_accels_for_action(GTK_APPLICATION(app), "app.help", help_accels);
         gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.prefs", prefs_accels);
-        gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.open", open_accels);
-        gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.reset-config", reboot_accels);
+        gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.import-sd", import_accels);
+        gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.copy-text", copy_accels);
+        gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.paste", paste_accels);
+        gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.power-cycle", cycle_accels);
         gtk_application_set_accels_for_action(GTK_APPLICATION(app), "win.quit", quit_accels);
     }
 
     header = adw_header_bar_new();
-    menu = build_menu(self);
+    menu = build_menu();
     menu_button = gtk_menu_button_new();
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
     gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
@@ -1119,7 +1047,12 @@ GtkWidget *osi_window_new(AdwApplication *app, osisession *session)
     gtk_widget_set_tooltip_text(menu_button, "Main Menu");
     adw_header_bar_pack_end(ADW_HEADER_BAR(header), menu_button);
 
-    status_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    /* the status area, along the bottom */
+    status_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_margin_start(status_box, 12);
+    gtk_widget_set_margin_end(status_box, 12);
+    gtk_widget_set_margin_top(status_box, 6);
+    gtk_widget_set_margin_bottom(status_box, 6);
     self->status_dot = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(self->status_dot, "osi-dot");
     gtk_widget_add_css_class(self->status_dot, "osi-dot-off");
@@ -1127,22 +1060,29 @@ GtkWidget *osi_window_new(AdwApplication *app, osisession *session)
     self->status = gtk_label_new("Starting...");
     gtk_widget_add_css_class(self->status, "dim-label");
     gtk_label_set_ellipsize(GTK_LABEL(self->status), PANGO_ELLIPSIZE_MIDDLE);
+    spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(spacer, TRUE);
+    self->paste_label = gtk_label_new("");
+    self->tape_label = gtk_label_new("");
+    self->mode_label = gtk_label_new("Typing keys");
+    gtk_widget_add_css_class(self->mode_label, "dim-label");
+    self->lock_pill = gtk_label_new("SHIFT LOCK");
+    gtk_widget_add_css_class(self->lock_pill, "osi-pill");
+    gtk_widget_add_css_class(self->lock_pill, "dim-label");
+    gtk_widget_set_visible(self->tape_label, FALSE);
+    gtk_widget_set_visible(self->paste_label, FALSE);
     gtk_box_append(GTK_BOX(status_box), self->status_dot);
     gtk_box_append(GTK_BOX(status_box), self->status);
-    adw_header_bar_pack_start(ADW_HEADER_BAR(header), status_box);
+    gtk_box_append(GTK_BOX(status_box), spacer);
+    gtk_box_append(GTK_BOX(status_box), self->paste_label);
+    gtk_box_append(GTK_BOX(status_box), self->tape_label);
+    gtk_box_append(GTK_BOX(status_box), self->mode_label);
+    gtk_box_append(GTK_BOX(status_box), self->lock_pill);
 
     self->display = osi_display_new(session);
     apply_shape(self);
     osi_display_set_smooth(OSI_DISPLAY(self->display),
         osisession_get_int(session, "smooth", 0) != 0);
-    {
-        GAction *a = g_action_map_lookup_action(G_ACTION_MAP(self), "tv-aspect");
-        g_simple_action_set_state(G_SIMPLE_ACTION(a),
-            g_variant_new_boolean(osisession_get_int(session, "aspect", 0) == 0));
-        a = g_action_map_lookup_action(G_ACTION_MAP(self), "smooth");
-        g_simple_action_set_state(G_SIMPLE_ACTION(a),
-            g_variant_new_boolean(osisession_get_int(session, "smooth", 0) != 0));
-    }
 
     {
         GtkDropTarget *drop = gtk_drop_target_new(G_TYPE_FILE, GDK_ACTION_COPY);
@@ -1155,6 +1095,7 @@ GtkWidget *osi_window_new(AdwApplication *app, osisession *session)
 
     toolbar = adw_toolbar_view_new();
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
+    adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(toolbar), status_box);
     adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), self->toast_overlay);
     adw_application_window_set_content(ADW_APPLICATION_WINDOW(self), toolbar);
 
@@ -1169,12 +1110,11 @@ GtkWidget *osi_window_new(AdwApplication *app, osisession *session)
     g_signal_connect(focus, "leave", G_CALLBACK(on_focus_leave), self);
     gtk_widget_add_controller(GTK_WIDGET(self), focus);
 
-    self->status_id = g_timeout_add_seconds(1, update_status, self);
+    self->status_id = 0;
     /* The current pad set is the baseline: no toast for pads that were
      * already plugged in at launch. */
     self->pad_generation = osisession_gamepad_generation(session);
     self->sysact_id = g_timeout_add(250, sysact_drain_tick, self);
-    sync_console_menu(self);
     update_status(self);
 
     /* OSI_OPEN_CONTROLLERS=1 / OSI_OPEN_DEBUGGER=1 / OSI_OPEN_SETTINGS=1

@@ -214,7 +214,10 @@ static int host_up(struct osisession *s)
         s->boip_endpoint[0] = '\0';
     ho.boip_hostport = s->boip_endpoint[0] ? s->boip_endpoint : "127.0.0.1:1";
     ho.card_sync = getenv("OSI_CARD_SYNC") != NULL;
-    ho.boot_fujinet = s->opts.card && s->opts.boot_fujinet;
+    /* D boots drive A: only worth answering when a FujiNet can fill it. With
+     * no disk the ROM's boot waits for an index forever, as on the hardware. */
+    ho.boot_fujinet = s->opts.card && s->opts.card_floppy && s->opts.boot_fujinet &&
+                      (s->fujinet_external || (s->opts.enable_fujinet && !s->fujinet_disabled));
 
     if (osi_host_start(&ho) != 0)
     {

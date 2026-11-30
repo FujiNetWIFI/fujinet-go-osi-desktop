@@ -1,20 +1,17 @@
 /*
- * Debugger window (AppKit) over this app's Fairchild F8 (F3850) / Channel F
- * debugger engine, via core/include/osidebug.h and osimemtools.h. Mirrors the
- * family's other debuggers (the Studio II, SMS, Astrocade, Apple II and
- * Intellivision macOS ones, and the GTK, Qt and Win32 windows), tab for tab:
- * Console, Disassembly, Memory, Breakpoints, Watches, Cart & I/O, Trace,
- * History, Video, Sound, Symbols, FujiNet. The registers sit in a strip under
- * the tabs (A, W with its S C Z O ICB bits, ISAR in octal, PC0, PC1, DC0, DC1
- * editable while stopped; the K stack depth read-only); any tab can be popped
- * out into a window of its own (Pop Out / Dock).
+ * Debugger window (AppKit) over this app's Challenger 1P (6502) debugger
+ * engine, via core/include/osidebug.h, osimemtools.h and osividtab.h. Mirrors
+ * the family's other debuggers tab for tab: Console, Disassembly, Memory,
+ * Breakpoints, Watches, Card & I/O, Trace, History, Video, Sound, Symbols,
+ * FujiNet. The registers sit in a strip under the tabs (A X Y S, P with its
+ * N V B D I Z C bits as letters, PC; editable while stopped; the cycle, frame
+ * and line counters and JAM / in-reset read-only); any tab can be popped out
+ * into a window of its own (Pop Out / Dock).
  *
- * The Memory tab has the five address spaces (PROG, SCRATCH, VRAM, CART, IO).
+ * The Memory tab has the four address spaces (CPU, Screen, Colour, Card RAM).
  * Go To, Find, Poke, the highlights, the watches and Show in Memory all work
- * in the space that is selected. With SCRATCH selected the dump gives way to
- * the 8 x 8 octal scratchpad grid (ISAR's cell outlined, changed cells in the
- * accent, the K stack's band r40-r59 shaded, a click picks a cell to edit)
- * and the BIOS K stack list.
+ * in the space that is selected; CPU rows are labelled by the memory map's
+ * region, screen and colour rows with their row and column.
  *
  * Opening the window attaches the engine, which stops the machine; closing
  * it (F12, the close button, the menu) detaches, and the machine runs on.
@@ -30,39 +27,35 @@
  *
  * Keys work anywhere in the window (a local key monitor, so the console's
  * field takes them too): F5 stop/run, F7 step, F8 step over, Shift+F8 step
- * out, F12 close.
+ * out, F12 close. F1 (and the Help button) open the tab's Help.
  *
  * OSI_DEBUGGER_TAB picks the tab shown first: an index (0 Console,
- * 1 Disassembly, 2 Memory, 3 Breakpoints, 4 Watches, 5 Cart & I/O, 6 Trace,
+ * 1 Disassembly, 2 Memory, 3 Breakpoints, 4 Watches, 5 Card & I/O, 6 Trace,
  * 7 History, 8 Video, 9 Sound, 10 Symbols, 11 FujiNet) or the start of a tab's
- * name ("cart", "memory"; the old "prompt" for the console, "cpu" and "ram"
- * for Memory, "io" for Cart & I/O). For captures: OSI_WATCH (a comma list; an
- * item may start "scratch:", "vram:", "cart:" or "io:" for another space),
- * OSI_WATCH_BREAK, OSI_MEM_GOTO (the same prefixes), OSI_HISTORY=1 and
- * OSI_POPOUT=<tab>. The Video tab reads OSI_DEBUGGER_VIDEO_*.
+ * name ("card", "memory"; "prompt" for the console, "io" for Card & I/O). For
+ * captures: OSI_WATCH (a comma list; an item may start "vram:", "color:" or
+ * "card:" for another space), OSI_WATCH_BREAK, OSI_MEM_GOTO (the same
+ * prefixes), OSI_HISTORY=1 and OSI_POPOUT=<tab>. The Video tab reads
+ * OSI_DEBUGGER_VIDEO_*.
  *
- * Highlights: the PC's line is the Channel F yellow with dark ink on it, an
+ * Highlights: the PC's line is the putty accent with dark ink on it, an
  * enabled breakpoint's marker a red dot and a disabled one's a grey ring,
- * labels and comments grey; the Run button is yellow while stopped.
+ * labels and comments grey; the Run button is the accent while stopped.
  *
- * The Video tab (VideoTab.m, over osividtab.h) shows the picture in five views
- * with overlays, hover/pin inspection, the ports, the colours, the 64 VRAM
- * rows, the write log and the timing. The FujiNet tab shows every FujiBus
- * packet between the console and FujiNet, both ways, with hex, beside the
- * cartridge's mailbox (osidebug_fujinet_*).
+ * The Video tab (VideoTab.m, over osividtab.h) shows the picture in six views
+ * with overlays, hover/pin inspection, the registers, the colours, the
+ * character rows, the write log and the timing. The FujiNet tab shows every
+ * FujiBus packet between the C1P's card and FujiNet, both ways, with hex,
+ * beside the card's link state (osidebug_fujinet_*).
  *
- * NOT COMPILED OR RUN HERE (no Cocoa SDK on the Linux dev box): ported from
- * the Studio II macOS debugger, itself from the SMS, Astrocade, Apple II and
- * Intellivision ones, which the macOS CI runner compiled; checked on that
- * runner.
+ * NOT COMPILED OR RUN HERE (no Cocoa SDK on the Linux dev box): checked on
+ * the macOS CI runner and against a hand-written Cocoa stub.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #import "DebuggerWindow.h"
-
-#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #import "../KeyForward.h"
 #import "../help/HelpWindow.h"
@@ -81,15 +74,16 @@
 
 #define DISASM_WINDOW 48
 #define MAX_BPS 64
-#define NUM_REGS 7             /* A W ISAR PC0 PC1 DC0 DC1 */
-#define NUM_SPACES 5           /* PROG SCRATCH VRAM CART IO */
+#define NUM_REGS 6             /* A X Y S P PC */
+#define NUM_FLAGS 7            /* N V B D I Z C */
+#define NUM_SPACES 4           /* CPU, Screen, Colour, Card RAM */
 #define MEM_ROWS 40            /* the hex dump: 16 bytes a row */
 #define MEM_BYTES (MEM_ROWS * 16)
 #define MAX_REGIONS 64
 #define FUJI_PACKETS_MAX 512   /* FujiNet packets shown */
-#define IOEV_MAX 300           /* port accesses shown */
-#define SNDEV_MAX 200          /* beeper mode changes shown */
-#define CARTEV_MAX 200         /* cartridge events shown */
+#define IOEV_MAX 400           /* I/O register accesses shown */
+#define SNDEV_FETCH 2000       /* I/O events read to find the sound ones */
+#define SNDEV_MAX 200          /* sound register writes shown */
 #define TAB_CONSOLE 0          /* the tabs, in order */
 #define TAB_DISASM 1
 #define TAB_MEMORY 2
@@ -107,23 +101,11 @@
 #define HIST_SHOWN 2000        /* the newest matching lines a tab shows */
 #define TRACE_TICKS 4          /* 4 x 100 ms: the Trace tab's live refresh */
 #define LIVE_TICKS 5           /* 5 x 100 ms: the live refresh while running */
-#define SOUND_LEVEL_MAX 32767  /* the envelope's full scale */
+#define SOUND_LEVEL_MAX 255    /* the DAC's full scale */
 
 static OsiDebuggerWindow *g_debugger;
 
-/* The open panels' filters: a type per extension (a dynamic one for an
- * extension nothing has registered, which still matches by extension). */
-static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
-{
-    NSMutableArray<UTType *> *types = [NSMutableArray array];
-    for (NSString *ext in exts) {
-        UTType *type = [UTType typeWithFilenameExtension:ext];
-        if (type) [types addObject:type];
-    }
-    return types;
-}
-
-/* The ink on the accent fill: the Videocarts yellow is bright, so the text on it is dark. */
+/* The ink on the accent fill: the putty is light, so the text on it is dark. */
 static NSColor *accentInk(void)
 {
     return [NSColor colorWithSRGBRed:((OSISESSION_ACCENT_DARK_RGB >> 16) & 0xff) / 255.0
@@ -217,201 +199,42 @@ static NSColor *breakpointRed(void)
 }
 @end
 
-/* ---- the controllers and the panel -------------------------------------------------- */
+/* ---- the keyboard matrix -------------------------------------------------------- */
 
-#define IO_CELL_W  44.0
-#define IO_CELL_H  22.0
-#define IO_GAP     26.0
+#define KM_HDR_W   16.0
+#define KM_HDR_H   14.0
+#define KM_CELL_W  66.0
+#define KM_CELL_H  22.0
 
-/* Both hand controllers' eight contacts (a cell each, filled while held) and
- * the console's panel: the four numbered buttons and RESET. */
-@interface OsiIoDiagramView : NSView
+/* The C1P's 8 x 8 keyboard matrix: a cell a key (named by osi_key_name), filled
+ * in the accent while the machine sees it down, the selected row (a 0 in its
+ * bit of $DF00) outlined; the joysticks share the matrix's wires. */
+@interface OsiKeyMatrixView : NSView
 - (void)setIo:(const osidebug_io *)io;
 @end
 
-@implementation OsiIoDiagramView {
-    uint8_t _pads[2];
-    uint8_t _panel;
-    int _reset;
+@implementation OsiKeyMatrixView {
+    uint8_t _matrix[8];
+    uint8_t _select;
+    BOOL _lock, _break, _have;
 }
 - (BOOL)isFlipped { return YES; }
 - (NSSize)intrinsicContentSize
 {
-    return NSMakeSize(2 * 4 * IO_CELL_W + 3 * IO_GAP + 3 * 52, 66);
+    return NSMakeSize(KM_HDR_W + 8 * KM_CELL_W + 2, KM_HDR_H + 8 * KM_CELL_H + 2);
 }
 
 - (void)setIo:(const osidebug_io *)io
 {
-    if (io->controller[0] == _pads[0] && io->controller[1] == _pads[1] && io->panel == _panel &&
-        io->reset_held == _reset)
+    if (_have && !memcmp(_matrix, io->matrix, 8) && _select == io->row_select &&
+        _lock == (io->shift_lock != 0) && _break == (io->break_held != 0))
         return;
-    _pads[0] = io->controller[0];
-    _pads[1] = io->controller[1];
-    _panel = io->panel;
-    _reset = io->reset_held;
+    memcpy(_matrix, io->matrix, 8);
+    _select = io->row_select;
+    _lock = io->shift_lock != 0;
+    _break = io->break_held != 0;
+    _have = YES;
     [self setNeedsDisplay:YES];
-}
-
-- (void)cell:(NSRect)r text:(NSString *)text lit:(BOOL)lit
-{
-    NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r, 1, 1) xRadius:3 yRadius:3];
-    [(lit ? OsiAccentColor() : NSColor.controlBackgroundColor) setFill];
-    [path fill];
-    [NSColor.separatorColor setStroke];
-    [path stroke];
-    if (!text.length) return;
-    NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
-    para.alignment = NSTextAlignmentCenter;
-    para.lineBreakMode = NSLineBreakByClipping;
-    NSDictionary *attrs = @{ NSFontAttributeName: [NSFont systemFontOfSize:9],
-                             NSParagraphStyleAttributeName: para,
-                             NSForegroundColorAttributeName: lit ? accentInk() : NSColor.labelColor };
-    const NSSize size = [text sizeWithAttributes:attrs];
-    [text drawInRect:NSMakeRect(r.origin.x + 1, NSMidY(r) - size.height / 2, r.size.width - 2, size.height)
-      withAttributes:attrs];
-}
-
-- (void)drawRect:(NSRect)dirty
-{
-    (void)dirty;
-    static NSString *const names[8] = { @"Right", @"Left", @"Back", @"Fwd", @"CCW", @"CW", @"Pull", @"Push" };
-    static NSString *const buttons[4] = { @"1 TIME", @"2 MODE", @"3 HOLD", @"4 START" };
-    NSDictionary *head = @{ NSFontAttributeName: [NSFont systemFontOfSize:9],
-                            NSForegroundColorAttributeName: NSColor.secondaryLabelColor };
-    const CGFloat top = 16;
-    CGFloat left = 4;
-    /* Player 2 (the left controller, CPU port 4) at the left, Player 1 (the
-     * right one, port 1) at the right, as they sit in front of the player */
-    for (int side = 0; side < 2; side++) {
-        const int player = side == 0 ? 1 : 0;
-        [(player == 0 ? @"Player 1: right controller (port 1)" : @"Player 2: left controller (port 4)")
-            drawAtPoint:NSMakePoint(left, 2) withAttributes:head];
-        for (int contact = 0; contact < 8; contact++)
-            [self cell:NSMakeRect(left + (contact % 4) * IO_CELL_W, top + (contact / 4) * IO_CELL_H, IO_CELL_W, IO_CELL_H)
-                  text:names[contact] lit:((_pads[player] >> contact) & 1u) != 0];
-        left += 4 * IO_CELL_W + IO_GAP;
-        if (side == 0) {
-            /* the panel between the two controllers */
-            [@"Console panel" drawAtPoint:NSMakePoint(left, 2) withAttributes:head];
-            for (int button = 0; button < 4; button++)
-                [self cell:NSMakeRect(left + (button % 2) * 52, top + (button / 2) * IO_CELL_H, 52, IO_CELL_H)
-                      text:buttons[button] lit:((_panel >> button) & 1u) != 0];
-            [self cell:NSMakeRect(left + 104, top, 52, IO_CELL_H) text:@"RESET" lit:_reset != 0];
-            left += 3 * 52 + IO_GAP;
-        }
-    }
-}
-@end
-
-/* ---- the scratchpad as an 8 x 8 octal grid ------------------------------------------ */
-
-#define SC_HDR_W   16.0
-#define SC_HDR_H   14.0
-#define SC_CELL_W  56.0
-#define SC_CELL_H  32.0
-
-/* The 64 scratchpad registers, a cell each at row (r >> 3), column (r & 7) --
- * ISAR's octal upper.lower digits -- with the register's decimal number and
- * name (J, HU/HL, KU/KL, QU/QL) and its value. ISAR's cell is outlined, the
- * cells that changed at the last change are in the accent, and the K stack's
- * band (r40-r59) is shaded. A click picks a cell. The Memory tab also marks a
- * Go To / Find range (an accent outline) and the watched registers (a tint). */
-@interface OsiScratchView : NSView
-@property (nonatomic, copy) void (^onSelect)(int reg);
-@property (nonatomic) int selected;
-- (void)setRegs:(const uint8_t *)regs isar:(int)isar;
-/* lo < 0: no range */
-- (void)setHighlightLo:(int)lo hi:(int)hi;
-- (void)setWatched:(const BOOL *)mask;
-@end
-
-@implementation OsiScratchView {
-    uint8_t _cur[64], _prev[64];
-    BOOL _have;
-    int _isar;
-    int _hiLo, _hiHi;
-    BOOL _watched[64];
-}
-- (BOOL)isFlipped { return YES; }
-- (NSSize)intrinsicContentSize
-{
-    return NSMakeSize(SC_HDR_W + 8 * SC_CELL_W + 2, SC_HDR_H + 8 * SC_CELL_H + 2);
-}
-
-- (instancetype)initWithFrame:(NSRect)frame
-{
-    self = [super initWithFrame:frame];
-    if (!self) return nil;
-    _selected = -1;
-    _hiLo = -1;
-    _hiHi = -1;
-    return self;
-}
-
-- (void)setRegs:(const uint8_t *)regs isar:(int)isar
-{
-    BOOL dirty = NO;
-    if (!_have) {
-        memcpy(_cur, regs, 64);
-        memcpy(_prev, regs, 64);
-        _have = YES;
-        dirty = YES;
-    } else if (memcmp(_cur, regs, 64) != 0) {
-        /* what changed is shown until the next change */
-        memcpy(_prev, _cur, 64);
-        memcpy(_cur, regs, 64);
-        dirty = YES;
-    }
-    if (isar != _isar) {
-        _isar = isar;
-        dirty = YES;
-    }
-    if (dirty) [self setNeedsDisplay:YES];
-}
-
-- (void)setHighlightLo:(int)lo hi:(int)hi
-{
-    if (lo == _hiLo && hi == _hiHi) return;
-    _hiLo = lo;
-    _hiHi = hi;
-    [self setNeedsDisplay:YES];
-}
-
-- (void)setWatched:(const BOOL *)mask
-{
-    if (!memcmp(_watched, mask, sizeof _watched)) return;
-    memcpy(_watched, mask, sizeof _watched);
-    [self setNeedsDisplay:YES];
-}
-
-static NSString *scratchName(int index)
-{
-    switch (index) {
-    case 9:  return @" J";
-    case 10: return @" HU";
-    case 11: return @" HL";
-    case 12: return @" KU";
-    case 13: return @" KL";
-    case 14: return @" QU";
-    case 15: return @" QL";
-    default: return @"";
-    }
-}
-
-- (void)setSelected:(int)selected
-{
-    if (selected == _selected) return;
-    _selected = selected;
-    [self setNeedsDisplay:YES];
-}
-
-- (void)mouseDown:(NSEvent *)event
-{
-    const NSPoint point = [self convertPoint:[event locationInWindow] fromView:nil];
-    const int col = (int)floor((point.x - SC_HDR_W) / SC_CELL_W), row = (int)floor((point.y - SC_HDR_H) / SC_CELL_H);
-    if (col < 0 || col > 7 || row < 0 || row > 7) return;
-    self.selected = row * 8 + col;
-    if (self.onSelect) self.onSelect(row * 8 + col);
 }
 
 - (void)drawRect:(NSRect)dirty
@@ -419,66 +242,49 @@ static NSString *scratchName(int index)
     (void)dirty;
     NSDictionary *head = @{ NSFontAttributeName: [NSFont monospacedSystemFontOfSize:9 weight:NSFontWeightRegular],
                             NSForegroundColorAttributeName: NSColor.secondaryLabelColor };
-    NSDictionary *name = @{ NSFontAttributeName: [NSFont systemFontOfSize:8],
-                            NSForegroundColorAttributeName: NSColor.secondaryLabelColor };
-    NSDictionary *value = @{ NSFontAttributeName: [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium],
-                             NSForegroundColorAttributeName: NSColor.labelColor };
-    NSDictionary *nameOn = @{ NSFontAttributeName: [NSFont systemFontOfSize:8],
-                              NSForegroundColorAttributeName: accentInk() };
-    NSDictionary *valueOn = @{ NSFontAttributeName: [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium],
-                               NSForegroundColorAttributeName: accentInk() };
+    NSMutableParagraphStyle *para = [[NSMutableParagraphStyle alloc] init];
+    para.alignment = NSTextAlignmentCenter;
+    para.lineBreakMode = NSLineBreakByClipping;
+    NSDictionary *off = @{ NSFontAttributeName: [NSFont systemFontOfSize:9],
+                           NSParagraphStyleAttributeName: para,
+                           NSForegroundColorAttributeName: NSColor.labelColor };
+    NSDictionary *on = @{ NSFontAttributeName: [NSFont boldSystemFontOfSize:9],
+                          NSParagraphStyleAttributeName: para,
+                          NSForegroundColorAttributeName: accentInk() };
     for (int i = 0; i < 8; i++) {
-        [[NSString stringWithFormat:@"%d", i] drawAtPoint:NSMakePoint(SC_HDR_W + i * SC_CELL_W + SC_CELL_W / 2 - 3, 0)
+        [[NSString stringWithFormat:@"%d", i] drawAtPoint:NSMakePoint(KM_HDR_W + i * KM_CELL_W + KM_CELL_W / 2 - 3, 0)
                                            withAttributes:head];
-        [[NSString stringWithFormat:@"%d", i] drawAtPoint:NSMakePoint(4, SC_HDR_H + i * SC_CELL_H + SC_CELL_H / 2 - 6)
+        [[NSString stringWithFormat:@"%d", i] drawAtPoint:NSMakePoint(4, KM_HDR_H + i * KM_CELL_H + KM_CELL_H / 2 - 6)
                                            withAttributes:head];
     }
-    const int isarCell = _isar & 63;
-    for (int index = 0; index < 64; index++) {
-        const NSRect cell = NSMakeRect(SC_HDR_W + (index & 7) * SC_CELL_W, SC_HDR_H + (index >> 3) * SC_CELL_H,
-                                       SC_CELL_W, SC_CELL_H);
-        const BOOL changed = _have && _cur[index] != _prev[index];
-        const BOOL kband = index >= 40 && index <= 59;
-        const NSRect inner = NSInsetRect(cell, 1, 1);
-        if (changed) [OsiAccentColor() setFill];
-        else if (_watched[index]) [NSColor.selectedTextBackgroundColor setFill];
-        else if (kband) [[NSColor colorWithWhite:0.5 alpha:0.22] setFill];
-        else [NSColor.controlBackgroundColor setFill];
-        NSRectFill(inner);
-        [NSColor.separatorColor setStroke];
-        NSFrameRect(inner);
-        [[NSString stringWithFormat:@"r%d%@", index, scratchName(index)]
-            drawAtPoint:NSMakePoint(cell.origin.x + 4, cell.origin.y + 3) withAttributes:changed ? nameOn : name];
-        [[NSString stringWithFormat:@"%02X", _cur[index]]
-            drawAtPoint:NSMakePoint(cell.origin.x + 4, cell.origin.y + 14) withAttributes:changed ? valueOn : value];
-    }
-    /* a Go To / Find range */
-    if (_hiLo >= 0) {
-        for (int index = _hiLo; index <= _hiHi && index < 64; index++) {
-            const NSRect cell = NSMakeRect(SC_HDR_W + (index & 7) * SC_CELL_W, SC_HDR_H + (index >> 3) * SC_CELL_H,
-                                           SC_CELL_W, SC_CELL_H);
-            NSBezierPath *mark = [NSBezierPath bezierPathWithRect:NSInsetRect(cell, 2.5, 2.5)];
-            mark.lineWidth = 2;
-            [OsiAccentTextColor() setStroke];
-            [mark stroke];
+    for (int row = 0; row < 8; row++) {
+        for (int col = 0; col < 8; col++) {
+            const NSRect cell = NSMakeRect(KM_HDR_W + col * KM_CELL_W, KM_HDR_H + row * KM_CELL_H,
+                                           KM_CELL_W, KM_CELL_H);
+            const char *name = osi_key_name(row, col);
+            const BOOL down = ((_matrix[row] >> col) & 1u) != 0;
+            NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(cell, 1, 1) xRadius:3 yRadius:3];
+            [(down ? OsiAccentColor() : (name ? NSColor.controlBackgroundColor
+                                              : [NSColor colorWithWhite:0.5 alpha:0.12])) setFill];
+            [path fill];
+            [NSColor.separatorColor setStroke];
+            [path stroke];
+            if (!name) continue;
+            NSString *text = [NSString stringWithUTF8String:name] ?: @"";
+            NSDictionary *attrs = down ? on : off;
+            const NSSize size = [text sizeWithAttributes:attrs];
+            [text drawInRect:NSMakeRect(cell.origin.x + 1, NSMidY(cell) - size.height / 2, cell.size.width - 2,
+                                        size.height)
+              withAttributes:attrs];
         }
-    }
-    /* ISAR's cell, and the one picked for editing */
-    const NSRect isarRect = NSMakeRect(SC_HDR_W + (isarCell & 7) * SC_CELL_W, SC_HDR_H + (isarCell >> 3) * SC_CELL_H,
-                                       SC_CELL_W, SC_CELL_H);
-    NSBezierPath *ring = [NSBezierPath bezierPathWithRect:NSInsetRect(isarRect, 1.5, 1.5)];
-    ring.lineWidth = 2;
-    [NSColor.labelColor setStroke];
-    [ring stroke];
-    if (_selected >= 0 && _selected < 64) {
-        const NSRect picked = NSMakeRect(SC_HDR_W + (_selected & 7) * SC_CELL_W,
-                                         SC_HDR_H + (_selected >> 3) * SC_CELL_H, SC_CELL_W, SC_CELL_H);
-        NSBezierPath *dashed = [NSBezierPath bezierPathWithRect:NSInsetRect(picked, 3.5, 3.5)];
-        dashed.lineWidth = 1;
-        const CGFloat dash[2] = { 3, 2 };
-        [dashed setLineDash:dash count:2 phase:0];
-        [NSColor.controlAccentColor setStroke];
-        [dashed stroke];
+        /* the row the program selected: a 0 in its bit of $DF00 */
+        if (!((_select >> row) & 1u)) {
+            NSBezierPath *ring = [NSBezierPath bezierPathWithRect:
+                NSMakeRect(KM_HDR_W + 0.5, KM_HDR_H + row * KM_CELL_H + 0.5, 8 * KM_CELL_W, KM_CELL_H - 1)];
+            ring.lineWidth = 1.5;
+            [OsiAccentTextColor() setStroke];
+            [ring stroke];
+        }
     }
 }
 @end
@@ -510,20 +316,13 @@ static NSString *scratchName(int index)
     NSInteger _historyPos;
 
     NSTextField *_reg[NUM_REGS];
-    NSButton *_flag[5];         /* S C Z O ICB, the bits of W */
-    NSTextField *_kdepth;       /* the K stack's depth (r59), read-only */
+    NSButton *_flag[NUM_FLAGS]; /* N V B D I Z C, the bits of P */
     NSTextField *_beam;
 
-    /* Memory: the five spaces */
+    /* Memory: the four spaces */
     NSPopUpButton *_memSpace;
     DasmTextView *_mem;
     NSScrollView *_memScroll;
-    NSView *_scratchPanel;      /* the grid, its edit row and the K stack list */
-    OsiScratchView *_scratch;
-    NSTextField *_cellLabel, *_cellVal;
-    int _cellIdx;
-    uint8_t _lastRegs[64];
-    NSTextView *_kstack;
     NSTextField *_memGoto, *_memWrite;
     uint32_t _memBase[NUM_SPACES];      /* the dump's first address in each space */
     BOOL _memHl;                /* a range is highlighted: Go to, a hit, a watch */
@@ -542,8 +341,8 @@ static NSString *scratchName(int index)
     NSTextField *_wtEntry;
     NSPopUpButton *_wtSpace;
 
-    NSTextView *_cartText, *_mailbox, *_cartLog, *_ioLog;
-    OsiIoDiagramView *_ioDiag;
+    NSTextView *_cardText, *_ioLog;
+    OsiKeyMatrixView *_keyMatrix;
     NSTextField *_soundMode, *_soundInfo;
     NSProgressIndicator *_soundLevel;
     NSTextView *_soundLog;
@@ -555,7 +354,7 @@ static NSString *scratchName(int index)
     NSTextField *_symFilter, *_symCount;
     SymbolTextView *_symList;
     NSMutableArray<NSNumber *> *_symAddrs;      /* the address of each line shown */
-    NSMutableArray<NSNumber *> *_symBanks;      /* and its bank (OSIDEBUG_SYM_*) */
+    NSMutableArray<NSNumber *> *_symBanks;      /* and its bank (-1 for none) */
 
     NSTabViewItem *_items[NUM_TABS];    /* each tab's item, in order */
     NSWindow *_popped[NUM_TABS];        /* its own window while popped out */
@@ -583,54 +382,51 @@ static NSString *scratchName(int index)
 }
 
 
-/* The register fields, in the strip's order: A, W, ISAR (octal), then the
- * program and data counters, each with its osidebug_reg and the hex digits it
- * shows (0: ISAR, in octal upper.lower). */
+/* The register fields, in the strip's order, each with its osidebug_reg and
+ * the hex digits it shows. */
 static const struct { NSString *__unsafe_unretained name; int reg; int digits; } kRegs[NUM_REGS] = {
-    { @"A", OSI_REG_A, 2 },     { @"W", OSI_REG_W, 2 },     { @"ISAR", OSI_REG_ISAR, 0 },
-    { @"PC0", OSI_REG_PC0, 4 }, { @"PC1", OSI_REG_PC1, 4 },
-    { @"DC0", OSI_REG_DC0, 4 }, { @"DC1", OSI_REG_DC1, 4 },
+    { @"A", OSI_REG_A, 2 }, { @"X", OSI_REG_X, 2 }, { @"Y", OSI_REG_Y, 2 },
+    { @"S", OSI_REG_S, 2 }, { @"P", OSI_REG_P, 2 }, { @"PC", OSI_REG_PC, 4 },
 };
 
-/* W's bits as checkboxes (S is set when the result was positive), and the
- * register each sets. */
-static const struct { NSString *__unsafe_unretained name; int reg; } kFlags[5] = {
-    { @"S", OSI_REG_SIGN }, { @"C", OSI_REG_CARRY }, { @"Z", OSI_REG_ZERO },
-    { @"O", OSI_REG_OVERFLOW }, { @"ICB", OSI_REG_ICB },
+/* P's bits as checkboxes (letters N V - B D I Z C), and the register each sets. */
+static const struct { NSString *__unsafe_unretained name; int reg; } kFlags[NUM_FLAGS] = {
+    { @"N", OSI_REG_N }, { @"V", OSI_REG_V }, { @"B", OSI_REG_B }, { @"D", OSI_REG_D },
+    { @"I", OSI_REG_I }, { @"Z", OSI_REG_Z }, { @"C", OSI_REG_C },
 };
 
-#define NUM_FILE_KINDS 8
+#define NUM_FILE_KINDS 9
 static const char *const kFileKinds[NUM_FILE_KINDS] = {
-    "dis", "mailbox", "vram", "scratch", "cart", "screen", "vramshot", "regs"
+    "dis", "mem", "vram", "color", "card", "screen", "raster", "text", "regs"
 };
 static NSString *const kFileTitles[NUM_FILE_KINDS] = {
-    @"Disassembly…", @"Mailbox ($F800-$FFFF)…", @"VRAM…", @"Scratchpad…", @"Cartridge image…",
-    @"Screen (PPM)…", @"Whole VRAM picture (PPM)…", @"Registers…"
+    @"Disassembly…", @"Memory ($0000-$FFFF)…", @"Screen memory…", @"Colour memory…", @"Card RAM (24K)…",
+    @"Screen picture (PPM)…", @"Whole raster (PPM)…", @"Screen text…", @"Registers…"
 };
 static NSString *const kFileNames[NUM_FILE_KINDS] = {
-    @"disassembly.asm", @"mailbox.bin", @"vram.bin", @"scratchpad.bin", @"cart.bin", @"screen.ppm",
-    @"vram.ppm", @"registers.txt"
+    @"disassembly.asm", @"memory.bin", @"screen.bin", @"colour.bin", @"card.bin", @"screen.ppm",
+    @"raster.ppm", @"screen.txt", @"registers.txt"
 };
 
 /* OSI_DEBUGGER_TAB takes an index or the start of one of these. */
 static const char *const kTabNames[NUM_TABS] = {
-    "console", "disassembly", "memory", "breakpoints", "watches", "cart", "trace", "history", "video", "sound",
+    "console", "disassembly", "memory", "breakpoints", "watches", "card", "trace", "history", "video", "sound",
     "symbols", "fujinet"
 };
 static NSString *const kTabTitles[NUM_TABS] = {
-    @"Console", @"Disassembly", @"Memory", @"Breakpoints", @"Watches", @"Cart & I/O", @"Trace", @"History",
+    @"Console", @"Disassembly", @"Memory", @"Breakpoints", @"Watches", @"Card & I/O", @"Trace", @"History",
     @"Video", @"Sound", @"Symbols", @"FujiNet"
 };
 /* Help's contexts (data/help/help.md), one per tab */
 static NSString *const kHelpTabs[NUM_TABS] = {
-    @"console", @"disassembly", @"memory", @"breakpoints", @"watches", @"cart", @"trace", @"history", @"video",
+    @"console", @"disassembly", @"memory", @"breakpoints", @"watches", @"card", @"trace", @"history", @"video",
     @"sound", @"symbols", @"fujinet"
 };
 
 /* The Memory tab's spaces, in osidebug_space order. */
 static NSString *const kSpaceTitles[NUM_SPACES] = {
-    @"PROG (the CPU's view)", @"SCRATCH (r0-r63)", @"VRAM (row * 128 + col)", @"CART (the cartridge's memory)",
-    @"IO (the ports)"
+    @"CPU (the CPU's view, $0000-$FFFF)", @"Screen (offset into $D000-$D3FF)",
+    @"Colour (the 630's $D400-$D7FF)", @"Card RAM (offset into the card's 24K)"
 };
 
 /* A tab by index or by the start of its name; -1 for none. */
@@ -638,10 +434,9 @@ static int tabFromText(const char *tab)
 {
     if (!tab || !*tab) return -1;
     if (tab[0] >= '0' && tab[0] <= '9') return atoi(tab);
-    /* the names of the old eight-tab window */
     if (!strncasecmp(tab, "prompt", strlen(tab)) && strlen(tab) > 1) return TAB_CONSOLE;
     if (!strcasecmp(tab, "cpu") || !strcasecmp(tab, "ram")) return TAB_MEMORY;
-    if (!strncasecmp(tab, "io", 2) || !strncasecmp(tab, "i/o", 3)) return TAB_CART;
+    if (!strncasecmp(tab, "io", 2) || !strncasecmp(tab, "i/o", 3) || !strncasecmp(tab, "cart", 4)) return TAB_CART;
     for (int i = 0; i < NUM_TABS; i++)
         if (!strncasecmp(tab, kTabNames[i], strlen(tab))) return i;
     return -1;
@@ -727,29 +522,7 @@ static BOOL parseNum(NSString *text, long *out)
     return (int)value;
 }
 
-/* ISAR as the CPU writes it in octal: "5.3" (upper.lower) or "53". */
-static BOOL parseIsar(NSString *text, long *out)
-{
-    NSString *t = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-    const NSRange dot = [t rangeOfString:@"."];
-    if (dot.location != NSNotFound) {
-        NSString *upper = [t substringToIndex:dot.location], *lower = [t substringFromIndex:dot.location + 1];
-        char *endUpper, *endLower;
-        if (upper.length == 0 || lower.length == 0) return NO;
-        const long hi = strtol(upper.UTF8String, &endUpper, 8), lo = strtol(lower.UTF8String, &endLower, 8);
-        if (*endUpper || *endLower) return NO;
-        *out = ((hi & 7) << 3) | (lo & 7);
-        return YES;
-    }
-    if (t.length == 0) return NO;
-    char *end;
-    const long value = strtol(t.UTF8String, &end, 8);
-    if (*end) return NO;
-    *out = value & 63;
-    return YES;
-}
-
-/* A space by the start of its name ("scratch", "vram", ...); -1 for none. */
+/* A space by its short name ("cpu", "vram", "color", "card"); -1 for none. */
 static int spaceFromName(NSString *name)
 {
     if (name.length == 0) return -1;
@@ -759,7 +532,7 @@ static int spaceFromName(NSString *name)
     return -1;
 }
 
-/* "scratch:r12" is space SCRATCH and "r12"; any other text keeps `fallback`. */
+/* "vram:4,5" is space VRAM and "4,5"; any other text keeps `fallback`. */
 static int splitSpace(NSString *item, int fallback, NSString **rest)
 {
     NSString *text = [item stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
@@ -780,12 +553,7 @@ static int splitSpace(NSString *item, int fallback, NSString **rest)
 /* Hex digits of an address in a space's dump. */
 static int memDigits(int space)
 {
-    switch (space) {
-    case OSI_SPACE_SCRATCH:
-    case OSI_SPACE_IO:    return 2;
-    case OSI_SPACE_CART:  return 5;
-    default:              return 4;
-    }
+    return space == OSI_SPACE_CPU || space == OSI_SPACE_CARD ? 4 : 3;
 }
 
 static NSFont *monoFont(void)
@@ -1003,7 +771,6 @@ static void fixSize(NSView *view)
     _session = session;
     _dbg = osisession_debugger(session);
     _fujiCount = -1;
-    _memBase[OSI_SPACE_PROG] = 0x0800 - 2 * 16;
     _symAddrs = [NSMutableArray array];
     _symBanks = [NSMutableArray array];
     _history = [NSMutableArray array];
@@ -1020,17 +787,17 @@ static void fixSize(NSView *view)
         NSString *rest = nil;
         if (watch && *watch) {
             for (NSString *item in [cstr(watch) componentsSeparatedByString:@","]) {
-                const int space = splitSpace(item, OSI_SPACE_PROG, &rest);
+                const int space = splitSpace(item, OSI_SPACE_CPU, &rest);
                 if (rest.length) osiwatch_add(space, rest.UTF8String);
             }
         }
         if (watchBreak && *watchBreak) {
-            const int space = splitSpace(cstr(watchBreak), OSI_SPACE_PROG, &rest);
+            const int space = splitSpace(cstr(watchBreak), OSI_SPACE_CPU, &rest);
             osiwatch_add(space, rest.UTF8String);
             if (osisym_parse_range(_dbg, space, rest.UTF8String, &lo, &hi)) [self breakOnChangeSpace:space lo:lo hi:hi];
         }
         if (gotoText && *gotoText) {
-            const int space = splitSpace(cstr(gotoText), OSI_SPACE_PROG, &rest);
+            const int space = splitSpace(cstr(gotoText), OSI_SPACE_CPU, &rest);
             if (osisym_parse_range(_dbg, space, rest.UTF8String, &lo, &hi)) {
                 _holdMemOnce = YES;
                 [self showSpace:space lo:lo hi:hi];
@@ -1126,7 +893,7 @@ static void fixSize(NSView *view)
     osidebug_cpu cpu;
     osidebug_cpu_get(_dbg, &cpu);
     const uint32_t pcRow = (uint32_t)(cpu.pc & 0xFFF0);
-    _memBase[OSI_SPACE_PROG] = pcRow >= 32 ? pcRow - 2 * 16 : 0;
+    _memBase[OSI_SPACE_CPU] = pcRow >= 32 ? pcRow - 2 * 16 : 0;
     _memHl = NO;
     _selAddr = -1;
 }
@@ -1201,6 +968,7 @@ static void fixSize(NSView *view)
     if (mods & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption)) return NO;
     const BOOL shift = (mods & NSEventModifierFlagShift) != 0;
     switch ([chars characterAtIndex:0]) {
+    case NSF1FunctionKey: [[OsiHelpWindow shared] showFor:event.window ?: _window]; return YES;
     case NSF5FunctionKey: [self toggleRun:nil]; return YES;
     case NSF7FunctionKey: [self step:nil]; return YES;
     case NSF8FunctionKey: if (shift) [self stepOut:nil]; else [self stepOver:nil]; return YES;
@@ -1216,7 +984,7 @@ static void fixSize(NSView *view)
     NSScrollView *outScroll;
     _conOut = monoView(&outScroll, YES);
     _conOut.string = @"Debugger console. Type 'help' for every command; Tab completes, Up/Down walk the history.\n";
-    _conIn = [self field:@"command (help, step, break $0812, bpw $8000, bps r12, print a, mem scratch 0 64, ...) — Tab completes, ↑↓ history"
+    _conIn = [self field:@"command (help, step, break $FD00, bpw $D085, print a, mem vram 0 64, regs, ...) — Tab completes, ↑↓ history"
                    width:0 action:@selector(runCommand:)];
     _conIn.delegate = self;
 
@@ -1226,46 +994,35 @@ static void fixSize(NSView *view)
     return v;
 }
 
-/* The registers, under the tabs on every one of them: A, W with its bits, ISAR
- * (octal) and PC0, PC1, DC0, DC1 (editable while stopped), the K stack depth
- * (r59) and the machine's state and beam. J, H, K and Q are the scratchpad's
- * r9-r15: the Memory tab's grid shows and edits them. */
+/* The registers, under the tabs on every one of them: A X Y S and P (hex) and
+ * PC (editable while stopped), P's bits as letters, and below them the
+ * machine's state: the beam, the counters, JAM and reset. */
 - (NSView *)buildRegStrip
 {
-    NSMutableArray *row1 = [NSMutableArray array], *row2 = [NSMutableArray array];
+    NSMutableArray *row1 = [NSMutableArray array];
     for (int i = 0; i < NUM_REGS; i++) {
         const int digits = kRegs[i].digits;
-        const CGFloat width = digits == 4 ? 52 : (digits == 2 ? 36 : 44);
-        NSMutableArray *row = i < 3 ? row1 : row2;
-        [row addObject:[self label:kRegs[i].name]];
-        _reg[i] = [self field:@"" width:width action:@selector(applyRegister:)];
+        [row1 addObject:[self label:kRegs[i].name]];
+        _reg[i] = [self field:@"" width:digits == 4 ? 52 : 36 action:@selector(applyRegister:)];
         _reg[i].tag = i;
-        _reg[i].toolTip = i == 2 ? @"Octal, upper.lower (5.3); edit while the machine is stopped, then Enter"
-                                 : @"Edit while the machine is stopped (hex, $hex or a label), then Enter";
-        [row addObject:_reg[i]];
-        if (i == 1) {
-            /* W's bits sit beside W */
-            for (int bit = 0; bit < 5; bit++) {
+        _reg[i].toolTip = @"Edit while the machine is stopped (hex, $hex or a label), then Enter";
+        [row1 addObject:_reg[i]];
+        if (i == 4) {
+            /* P's bits sit beside P */
+            for (int bit = 0; bit < NUM_FLAGS; bit++) {
                 _flag[bit] = [NSButton checkboxWithTitle:kFlags[bit].name target:self action:@selector(flagClicked:)];
                 _flag[bit].tag = bit;
-                _flag[bit].toolTip = bit == 0 ? @"S is set when the result was positive"
-                                              : @"Click while the machine is stopped to change it";
+                _flag[bit].toolTip = @"Click while the machine is stopped to change it";
                 [_flag[bit] setRefusesFirstResponder:YES];
-                [row addObject:_flag[bit]];
+                [row1 addObject:_flag[bit]];
             }
         }
     }
-    _kdepth = [self label:@""];
-    _kdepth.font = monoFont();
-    _kdepth.toolTip = @"The BIOS K stack's depth: (r59 - 40) / 2. Edit r59 in the Memory tab's SCRATCH grid";
-    [row2 addObject:_kdepth];
     _beam = [self hint:@""];
-
-    return vstack(@[hstack(row1), hstack(row2), _beam]);
+    return vstack(@[hstack(row1), _beam]);
 }
 
-/* The five spaces, one dump (or, for the scratchpad, the grid and the K stack
- * list), Go To, Find and Poke. */
+/* The four spaces, one dump, Go To, Find and Poke. */
 - (NSView *)buildMemory
 {
     NSScrollView *memScroll;
@@ -1295,7 +1052,7 @@ static void fixSize(NSView *view)
 
     _srchKind = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     [_srchKind addItemsWithTitles:@[@"Hex", @"Text"]];
-    _srchKind.toolTip = @"Hex bytes (F8 09) or text, one byte per character (any case)";
+    _srchKind.toolTip = @"Hex bytes (A9 00) or text, one byte per character (any case)";
     [_srchKind setRefusesFirstResponder:YES];
     _srchEntry = [self field:@"hex bytes or text" width:220 action:@selector(searchNext:)];
     _srchNote = [self hint:@""];
@@ -1305,33 +1062,10 @@ static void fixSize(NSView *view)
 
     _memWrite = [self field:@"address value" width:170 action:@selector(writeMem:)];
     NSStackView *edit = hstack(@[[self label:@"Poke"], _memWrite,
-                                 [self hint:@"The cartridge's RAM and a Videocart's RAM take it in PROG; the BIOS, ROM and "
-                                            @"the mailbox's hotspots do not. Several values go to consecutive addresses"]]);
+                                 [self hint:@"RAM, the screen, the colour memory, the card's RAM and $D800 take it; ROM and "
+                                            @"the I/O registers do not. Several values go to consecutive addresses"]]);
 
-    /* the scratchpad: the grid, an edit box for the picked register, the K stack */
-    _scratch = [[OsiScratchView alloc] initWithFrame:NSZeroRect];
-    fixSize(_scratch);
-    _scratch.onSelect = ^(int reg) { [weakSelf pickCell:reg]; };
-    _cellIdx = -1;
-    _cellLabel = [self label:@"Click a cell to edit a register"];
-    _cellVal = [self field:@"$00" width:44 action:@selector(setCell:)];
-    NSStackView *cellRow = hstack(@[_cellLabel, _cellVal, [self button:@"Set" action:@selector(setCell:)]]);
-    NSScrollView *kScroll;
-    _kstack = monoView(&kScroll, NO);
-    [kScroll.heightAnchor constraintEqualToConstant:118].active = YES;
-    NSTextField *kTitle = [self label:@"K stack (the BIOS's saved returns in r40-r58; r59 points past them)"];
-    kTitle.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
-    NSStackView *kColumn = vstack(@[kTitle, kScroll]);
-    fill(kColumn, kScroll);
-    [kColumn.widthAnchor constraintGreaterThanOrEqualToConstant:360].active = YES;
-    NSStackView *gridColumn = vstack(@[_scratch, cellRow]);
-    NSStackView *panel = hstack(@[gridColumn, kColumn]);
-    panel.alignment = NSLayoutAttributeTop;
-    panel.spacing = 16;
-    _scratchPanel = panel;
-    _scratchPanel.hidden = YES;
-
-    NSStackView *v = vstack(@[memHead, searchRow, memScroll, _scratchPanel, edit]);
+    NSStackView *v = vstack(@[memHead, searchRow, memScroll, edit]);
     fill(v, memScroll);
     return v;
 }
@@ -1421,10 +1155,9 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     [_bpList.widthAnchor constraintEqualToAnchor:clip.widthAnchor].active = YES;
 
     _bpType = [[NSPopUpButton alloc] init];
-    [_bpType addItemsWithTitles:@[@"Execute", @"Read", @"Write", @"Access", @"IN", @"OUT", @"VRAM", @"SCRATCH"]];
-    _bpType.toolTip = @"Execute: an instruction about to run. Read, Write, Access (either): PROG space data. "
-                      @"IN, OUT: a port. VRAM: a cell write (row,col). SCRATCH: a register write (r0-r63)";
-    _bpStart = [self field:@"$0812, lo-hi, a label; port $20; row,col; r12" width:250 action:@selector(addBreakpoint:)];
+    [_bpType addItemsWithTitles:@[@"Exec", @"Read", @"Write", @"Access"]];
+    _bpType.toolTip = @"Exec: an instruction about to run. Read, Write, Access (either): a data access to a CPU address";
+    _bpStart = [self field:@"$FD00, lo-hi, a label" width:250 action:@selector(addBreakpoint:)];
     _bpEnd = [self field:@"end (optional)" width:120 action:@selector(addBreakpoint:)];
     _bpCond = [self field:@"condition (optional): a == 5" width:0 action:@selector(addBreakpoint:)];
     NSButton *add = [self button:@"Add" action:@selector(addBreakpoint:)];
@@ -1435,10 +1168,9 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     row.distribution = NSStackViewDistributionFill;
     _bpErr = [self label:@""];
     _bpErr.textColor = NSColor.systemRedColor;
-    NSTextField *hint = [self hint:@"Untick to disable. A condition is an expression, e.g. a == 5 or, on a read, write, "
-                                   @"port, VRAM or SCRATCH break, value != old (addr is the address, old the value "
-                                   @"before a write). Ports are 0-255, VRAM cells row,col, registers 0-63; the end "
-                                   @"defaults to the start."];
+    NSTextField *hint = [self hint:@"Untick to disable. Addresses are the CPU's ($D000-$D3FF is the screen). A condition "
+                                   @"is an expression, e.g. a == 5 or value != old (addr is the address, value what is "
+                                   @"read or written, old the value before a write); the end defaults to the start."];
 
     NSStackView *v = vstack(@[_bpStop, header, bpScroll, hint, row, _bpErr]);
     fill(v, header);
@@ -1451,7 +1183,7 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
 /* Watches: an entry, then a row for each with its value and three buttons. */
 - (NSView *)buildWatches
 {
-    _wtEntry = [self field:@"address, label, expression or lo-hi (r12 in SCRATCH, row,col in VRAM)" width:0
+    _wtEntry = [self field:@"address, label, expression or lo-hi (row,col in Screen and Colour)" width:0
                     action:@selector(addWatch:)];
     _wtSpace = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:NO];
     for (int space = 0; space < NUM_SPACES; space++)
@@ -1474,7 +1206,7 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
 
     NSTextField *hint = [self hint:@"Values show while the machine is stopped. Show in Memory shows the watch in the Memory "
                                    @"tab, in its own space; Break on Change stops when the machine writes a different "
-                                   @"value there (PROG, SCRATCH, VRAM and IO)."];
+                                   @"value there (any space)."];
     NSStackView *v = vstack(@[row, scroll, hint]);
     fill(v, row);
     fill(v, scroll);
@@ -1482,57 +1214,45 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     return v;
 }
 
-/* Cart & I/O: the controllers and the console panel drawn above the text of
- * the cartridge (a Videocart's type, CRC and bank latch; the FujiNet
- * cartridge's live and staged images, APPBANK, status page), the ports 0, 1, 4
- * and 5 raw, complemented and decoded, the 2102 latch and the memory map on
- * the left; the port accesses, the cartridge's events and the mailbox right. */
+/* Card & I/O: the keyboard matrix drawn above the text of the FujiNet card (its
+ * RAM blocks, DIP switches, floppy PIA/ACIA, drives, pipe) and the I/O
+ * registers, the memory map below; the I/O register accesses right. */
 - (NSView *)buildCart
 {
-    NSScrollView *scroll, *mailScroll, *logScroll, *ioScroll;
-    _cartText = monoView(&scroll, NO);
-    _mailbox = monoView(&mailScroll, NO);
-    _cartLog = monoView(&logScroll, NO);
+    NSScrollView *scroll, *ioScroll;
+    _cardText = monoView(&scroll, NO);
     _ioLog = monoView(&ioScroll, NO);
 
-    _ioDiag = [[OsiIoDiagramView alloc] initWithFrame:NSZeroRect];
-    fixSize(_ioDiag);
-    NSTextField *padHint = [self hint:@"Filled: held, as the console latched it at the frame (active low on the port; "
-                                      @"the pad is read while port 0 bit 6 is clear)."];
-    NSStackView *left = vstack(@[_ioDiag, padHint, scroll]);
+    _keyMatrix = [[OsiKeyMatrixView alloc] initWithFrame:NSZeroRect];
+    fixSize(_keyMatrix);
+    NSTextField *padHint = [self hint:@"Filled: a key (or joystick contact) the machine sees down; outlined: the row "
+                                      @"$DF00 selects (a 0 in its bit)."];
+    NSStackView *left = vstack(@[_keyMatrix, padHint, scroll]);
     left.distribution = NSStackViewDistributionFill;   /* the text takes the rest of the height */
     fill(left, scroll);
 
-    NSTextField *ioTitle = [self label:@"Port accesses (newest last)"];
+    NSTextField *ioTitle = [self label:@"I/O register accesses (newest last)"];
     ioTitle.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
     NSStackView *ioHead = hstack(@[ioTitle, [self button:@"Clear" action:@selector(ioClear:)]]);
-    NSTextField *logTitle = [self label:@"Cartridge events (register writes, bytes sent, page selects, swaps)"];
-    logTitle.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
-    NSTextField *mailTitle = [self label:@"The mailbox ($F800-$FFFF, as the console reads it)"];
-    mailTitle.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
-    NSStackView *right = vstack(@[ioHead, ioScroll, logTitle, logScroll, mailTitle, mailScroll]);
+    NSStackView *right = vstack(@[ioHead, ioScroll]);
     right.distribution = NSStackViewDistributionFill;
     fill(right, ioScroll);
-    fill(right, logScroll);
-    fill(right, mailScroll);
-    [logScroll.heightAnchor constraintEqualToAnchor:ioScroll.heightAnchor].active = YES;
-    [mailScroll.heightAnchor constraintEqualToAnchor:ioScroll.heightAnchor].active = YES;
 
     NSStackView *h = hstack(@[left, right]);
     h.alignment = NSLayoutAttributeTop;
     h.spacing = 12;
-    [left.widthAnchor constraintGreaterThanOrEqualToConstant:480].active = YES;
-    [right.widthAnchor constraintEqualToConstant:420].active = YES;
+    [left.widthAnchor constraintGreaterThanOrEqualToConstant:560].active = YES;
+    [right.widthAnchor constraintEqualToConstant:400].active = YES;
     [left.heightAnchor constraintEqualToAnchor:h.heightAnchor].active = YES;
     [right.heightAnchor constraintEqualToAnchor:h.heightAnchor].active = YES;
     return h;
 }
 
-/* Sound: the beeper's mode, a level meter, the forced-on interval, and the
- * timeline of mode changes. */
+/* Sound: the DAC and the 630's tone, a level meter, and the timeline of
+ * writes to the sound registers. */
 - (NSView *)buildSound
 {
-    NSTextField *title = [self label:@"Beeper (port 5 bits 7-6)"];
+    NSTextField *title = [self label:@"DAC ($DF00 writes, enabled by $D800 bit 4) and the Model 630's tone ($F7C0, $F7E0)"];
     title.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
     _soundMode = [self label:@""];
     _soundMode.font = [NSFont monospacedSystemFontOfSize:13 weight:NSFontWeightMedium];
@@ -1543,8 +1263,8 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     [_soundLevel.widthAnchor constraintEqualToConstant:360].active = YES;
     _soundInfo = [self label:@""];
     _soundInfo.font = monoFont();
-    NSStackView *head = hstack(@[[self label:@"Level"], _soundLevel, _soundInfo]);
-    NSTextField *logTitle = [self label:@"Sound-mode timeline (every change of port 5 bits 7-6, newest last)"];
+    NSStackView *head = hstack(@[[self label:@"DAC"], _soundLevel, _soundInfo]);
+    NSTextField *logTitle = [self label:@"Sound register writes ($DF00, $D800, $F7C0, $F7E0; newest last)"];
     logTitle.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
     NSScrollView *scroll;
     _soundLog = monoView(&scroll, NO);
@@ -1605,16 +1325,16 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     };
     scroll.documentView = _symList;
 
-    NSTextField *hint = [self hint:@"Click a symbol to show its address in the Disassembly (a port goes to the Memory "
-                                   @"tab's IO space). Load Symbols adds a file's labels; Clear Symbols drops the loaded "
-                                   @"ones (the built-ins stay); Break at: sets an execute breakpoint."];
+    NSTextField *hint = [self hint:@"Click a symbol to show its address in the Disassembly. Load Symbols adds a file's "
+                                   @"labels (ld65 -Ln .lbl, a .map, or an \"AAAA name\" list); Clear Symbols drops the "
+                                   @"loaded ones (the built-ins stay); Break at: sets an execute breakpoint."];
     NSStackView *v = vstack(@[bar, scroll, hint]);
     fill(v, scroll);
     return v;
 }
 
-/* The packets left (a note and Clear over them), the cartridge's mailbox
- * right. */
+/* The packets left (a note and Clear over them), the card's link, pipe and
+ * floppy state right. */
 - (NSView *)buildFujinet
 {
     _fujiNote = [self label:@""];
@@ -1635,7 +1355,7 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     left.distribution = NSStackViewDistributionFill;   /* the log takes the column's height */
     fill(left, row);
     fill(left, fujiScroll);
-    NSTextField *stateTitle = [self label:@"The cartridge's mailbox"];
+    NSTextField *stateTitle = [self label:@"The card's link, pipe and floppy"];
     stateTitle.font = [NSFont boldSystemFontOfSize:[NSFont systemFontSize]];
     NSStackView *right = vstack(@[stateTitle, stateScroll]);
     right.distribution = NSStackViewDistributionFill;
@@ -1659,7 +1379,7 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
                             NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
                     backing:NSBackingStoreBuffered
                       defer:NO];
-    _window.title = @"Channel F Debugger";
+    _window.title = @"Challenger 1P Debugger";
     _window.releasedWhenClosed = NO;
     _window.delegate = self;
 
@@ -1683,9 +1403,8 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     _breakAt = [self field:@"symbol or hex address" width:170 action:@selector(breakAt:)];
     NSButton *breakBtn = [self button:@"Break" action:@selector(breakAt:)];
     breakBtn.toolTip = @"Set an execute breakpoint at the symbol or address";
-    NSPopUpButton *symbols = [self pullDown:@"Symbols…"
-                                      items:@[@"From a File…", @"Beside the Cartridge"]
-                                     action:@selector(loadSymbols:)];
+    NSButton *symbols = [self button:@"Load Symbols…" action:@selector(loadSymbols:)];
+    symbols.toolTip = @"ld65 -Ln label file, a ca65/ld65 map, or an \"AAAA name\" list";
     NSButton *clearSymbols = [self button:@"Clear Symbols" action:@selector(clearSymbols:)];
     NSMutableArray *saveTitles = [NSMutableArray array];
     for (int i = 0; i < NUM_FILE_KINDS; i++) [saveTitles addObject:kFileTitles[i]];
@@ -1857,25 +1576,16 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     return YES;
 }
 
-/* "From a File…" asks; "Beside the Cartridge" takes <cart>.map/.lst next to
- * the opened cartridge. */
-- (void)loadSymbols:(NSPopUpButton *)sender
+/* Load Symbols…: a file's labels (ld65 -Ln, a map, a plain list). */
+- (void)loadSymbols:(id)sender
 {
+    (void)sender;
     char msg[512];
     msg[0] = '\0';
-    if (sender.selectedItem.tag == 1) {
-        osidebug_load_symbols(_dbg, NULL, msg, (int)sizeof msg);
-    } else {
-        NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.title = @"Load Symbols (Macroassembler AS .map or .lst, or an \"AAAA name\" list)";
-        panel.allowedContentTypes = typesForExtensions(@[@"map", @"lst", @"txt"]);
-        const char *cart = osisession_cart_path(_session);
-        if (cart && cart[0])
-            [panel setDirectoryURL:[NSURL fileURLWithPath:[[NSString stringWithUTF8String:cart]
-                                                              stringByDeletingLastPathComponent] isDirectory:YES]];
-        if ([panel runModal] != NSModalResponseOK) return;
-        osidebug_load_symbols(_dbg, [[panel URL] fileSystemRepresentation], msg, (int)sizeof msg);
-    }
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"Load Symbols (ld65 -Ln .lbl, a .map, or an \"AAAA name\" list)";
+    if ([panel runModal] != NSModalResponseOK) return;
+    osidebug_load_symbols(_dbg, [[panel URL] fileSystemRepresentation], msg, (int)sizeof msg);
     [self message:cstr(msg) console:YES];
     [self refreshNow];
 }
@@ -1911,9 +1621,6 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
         [self message:@"Stop the machine (F5) to edit registers" console:NO];
     } else if (sender.tag < 0 || sender.tag >= NUM_REGS) {
         /* not one of ours */
-    } else if (kRegs[sender.tag].reg == OSI_REG_ISAR) {
-        if (parseIsar(sender.stringValue, &value)) osidebug_cpu_set(_dbg, OSI_REG_ISAR, (int)value);
-        else [self message:@"ISAR: octal, upper.lower (5.3)" console:NO];
     } else if ([self evaluate:sender.stringValue into:&value why:&why]) {
         osidebug_cpu_set(_dbg, kRegs[sender.tag].reg, (int)value);
     } else {
@@ -1924,58 +1631,26 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     if ([self tabVisible:TAB_MEMORY]) [self refreshMem];
 }
 
-/* A bit of W clicked (stopped only). */
+/* A bit of P clicked (stopped only). */
 - (void)flagClicked:(NSButton *)sender
 {
     if (!osidebug_is_stopped(_dbg)) {
         [self message:@"Stop the machine (F5) to change a flag" console:NO];
-    } else if (sender.tag >= 0 && sender.tag < 5) {
+    } else if (sender.tag >= 0 && sender.tag < NUM_FLAGS) {
         osidebug_cpu_set(_dbg, kFlags[sender.tag].reg, sender.state == NSControlStateValueOn ? 1 : 0);
     }
     [self refreshCpu];
-}
-
-/* A scratchpad cell picked in the grid: its value goes in the edit box. */
-- (void)pickCell:(int)reg
-{
-    _cellIdx = reg;
-    _cellLabel.stringValue = [NSString stringWithFormat:@"r%d (octal %o%o)", reg, reg >> 3, reg & 7];
-    _cellVal.stringValue = [NSString stringWithFormat:@"$%02X", _lastRegs[reg & 63]];
-    [_window makeFirstResponder:_cellVal];
-}
-
-- (void)setCell:(id)sender
-{
-    (void)sender;
-    long value;
-    NSString *why = nil;
-    if (_cellIdx < 0) {
-        [self message:@"Click a scratchpad cell first" console:NO];
-        return;
-    }
-    if (!osidebug_is_stopped(_dbg)) {
-        [self message:@"Stop the machine (F5) to change a register" console:NO];
-        return;
-    }
-    if (![self evaluate:_cellVal.stringValue into:&value why:&why] || value < 0 || value > 0xFF) {
-        [self message:@"Needs a byte value, such as $2A" console:NO];
-        return;
-    }
-    osidebug_write(_dbg, OSI_SPACE_SCRATCH, (uint32_t)_cellIdx, (uint8_t)value);
-    [_window makeFirstResponder:nil];
-    [self refreshCpu];
-    [self refreshMem];
 }
 
 /* The space the Memory tab shows. */
 - (int)memSpaceIndex
 {
     const NSInteger index = _memSpace.indexOfSelectedItem;
-    return index >= 0 && index < NUM_SPACES ? (int)index : OSI_SPACE_PROG;
+    return index >= 0 && index < NUM_SPACES ? (int)index : OSI_SPACE_CPU;
 }
 
 /* Brings a range into the dump of a space (a couple of rows down from the
- * top) and highlights it; the scratchpad's grid outlines it. */
+ * top) and highlights it. */
 - (void)showSpace:(int)space lo:(uint32_t)lo hi:(uint32_t)hi
 {
     if (space < 0 || space >= NUM_SPACES) return;
@@ -1988,19 +1663,13 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     _memHlSpace = space;
     _memHlLo = lo;
     _memHlHi = hi;
-    if (space == OSI_SPACE_SCRATCH && lo < 64) [_scratch setSelected:(int)lo];
     [self refreshMem];
 }
 
-/* A new Memory space: the dump or the scratchpad's grid, and the Watches' own
- * space follows. */
+/* A new Memory space: the Watches' own space follows. */
 - (void)applySpaceChange
 {
-    const int space = [self memSpaceIndex];
-    const BOOL scratch = space == OSI_SPACE_SCRATCH;
-    _memScroll.hidden = scratch;
-    _scratchPanel.hidden = !scratch;
-    [_wtSpace selectItemAtIndex:space];
+    [_wtSpace selectItemAtIndex:[self memSpaceIndex]];
 }
 
 - (void)memSpaceChanged:(id)sender
@@ -2068,7 +1737,7 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
         osidebug_write(_dbg, space, first + (uint32_t)i - 1, (uint8_t)value);
     }
     _memWrite.stringValue = @"";
-    if (space == OSI_SPACE_SCRATCH || first < _memBase[space] || first >= _memBase[space] + MEM_BYTES)
+    if (first < _memBase[space] || first >= _memBase[space] + MEM_BYTES)
         [self showSpace:space lo:first hi:first];
     else
         [self refreshMem];
@@ -2131,60 +1800,40 @@ static NSTextField *tableCell(NSString *text, CGFloat width, BOOL bold)
     [self refreshSymbols];
 }
 
-/* A click on a symbol: the Disassembly at its address, or, for one of the
- * console's ports, the IO space at that port. */
+/* A click on a symbol: the Disassembly at its address. */
 - (void)activateSymbol:(int)line
 {
     if (line < 0 || line >= (int)_symAddrs.count) return;
-    const uint32_t address = (uint32_t)_symAddrs[(NSUInteger)line].intValue;
-    if (_symBanks[(NSUInteger)line].intValue == OSIDEBUG_SYM_PORT) {
-        [self showTab:TAB_MEMORY];
-        [self showSpace:OSI_SPACE_IO lo:address hi:address];
-    } else {
-        [self showDisassemblyAt:(uint16_t)address];
-    }
-}
-
-/* The space and range a breakpoint kind takes in its Start (and End) fields. */
-static int breakpointSpace(int type)
-{
-    if (type & (OSIDEBUG_BP_IN | OSIDEBUG_BP_OUT)) return OSI_SPACE_IO;
-    if (type == OSIDEBUG_BP_VRAM) return OSI_SPACE_VRAM;
-    if (type == OSIDEBUG_BP_SCRATCH) return OSI_SPACE_SCRATCH;
-    return OSI_SPACE_PROG;
+    [self showDisassemblyAt:(uint16_t)_symAddrs[(NSUInteger)line].intValue];
 }
 
 - (void)addBreakpoint:(id)sender
 {
     (void)sender;
-    static const int types[8] = { OSIDEBUG_BP_EXEC, OSIDEBUG_BP_READ, OSIDEBUG_BP_WRITE, OSIDEBUG_BP_ACCESS,
-                                  OSIDEBUG_BP_IN, OSIDEBUG_BP_OUT, OSIDEBUG_BP_VRAM, OSIDEBUG_BP_SCRATCH };
+    static const int types[4] = { OSIDEBUG_BP_EXEC, OSIDEBUG_BP_READ, OSIDEBUG_BP_WRITE, OSIDEBUG_BP_ACCESS };
     const NSInteger sel = _bpType.indexOfSelectedItem;
-    const int type = types[sel >= 0 && sel < 8 ? sel : 0];
-    const int space = breakpointSpace(type);
-    NSString *what = space == OSI_SPACE_IO ? @"port" : (space == OSI_SPACE_VRAM ? @"cell"
-                     : (space == OSI_SPACE_SCRATCH ? @"register" : @"address"));
+    const int type = types[sel >= 0 && sel < 4 ? sel : 0];
     NSString *startText = [_bpStart.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     NSString *endText = [_bpEnd.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     if (startText.length == 0) {
-        _bpErr.stringValue = [NSString stringWithFormat:@"Give a %@", what];
+        _bpErr.stringValue = @"Give an address";
         return;
     }
     uint32_t start = 0, end = 0, ignored = 0;
     BOOL ok;
     if (endText.length) {
-        ok = osisym_parse_range(_dbg, space, startText.UTF8String, &start, &ignored) &&
-             osisym_parse_range(_dbg, space, endText.UTF8String, &end, &ignored);
+        ok = osisym_parse_range(_dbg, OSI_SPACE_CPU, startText.UTF8String, &start, &ignored) &&
+             osisym_parse_range(_dbg, OSI_SPACE_CPU, endText.UTF8String, &end, &ignored);
     } else {
         /* one field: a number, a symbol or a range lo-hi */
-        ok = osisym_parse_range(_dbg, space, startText.UTF8String, &start, &end);
+        ok = osisym_parse_range(_dbg, OSI_SPACE_CPU, startText.UTF8String, &start, &end);
     }
     if (!ok || end < start || end > 0xFFFF) {
-        _bpErr.stringValue = [NSString stringWithFormat:@"Bad %@ range: %@%@%@ (in %s space)", what, startText,
-                              endText.length ? @" - " : @"", endText, osimem_space_name(space)];
+        _bpErr.stringValue = [NSString stringWithFormat:@"Bad address range: %@%@%@", startText,
+                              endText.length ? @" - " : @"", endText];
         return;
     }
-    const int bpId = osidebug_breakpoint_add(_dbg, type, space, (uint16_t)start, (uint16_t)end,
+    const int bpId = osidebug_breakpoint_add(_dbg, type, (uint16_t)start, (uint16_t)end,
                                              _bpCond.stringValue.UTF8String);
     if (bpId < 0) {
         _bpErr.stringValue = @"The breakpoint was refused: check the condition and the range";
@@ -2232,7 +1881,7 @@ static int breakpointSpace(int type)
     NSString *text = [_wtEntry.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
     NSString *rest = nil;
     const int space = splitSpace(text, (int)_wtSpace.indexOfSelectedItem, &rest);
-    if (text.length == 0 || osiwatch_add(space >= 0 ? space : OSI_SPACE_PROG, rest.UTF8String) < 0) {
+    if (text.length == 0 || osiwatch_add(space >= 0 ? space : OSI_SPACE_CPU, rest.UTF8String) < 0) {
         [self message:@"Type an address, label, expression or lo-hi range to watch" console:NO];
         return;
     }
@@ -2241,20 +1890,20 @@ static int breakpointSpace(int type)
     if ([self tabVisible:TAB_MEMORY]) [self refreshMem];
 }
 
-/* A breakpoint over lo..hi of a space that fires when the value changes. */
+/* A write breakpoint over lo..hi of a space that fires when the value
+ * changes. The screen, colour and card spaces map onto their CPU addresses. */
 - (void)breakOnChangeSpace:(int)space lo:(uint32_t)lo hi:(uint32_t)hi
 {
-    int type;
+    uint32_t base;
     switch (space) {
-    case OSI_SPACE_PROG:    type = OSIDEBUG_BP_WRITE; break;
-    case OSI_SPACE_SCRATCH: type = OSIDEBUG_BP_SCRATCH; break;
-    case OSI_SPACE_VRAM:    type = OSIDEBUG_BP_VRAM; break;
-    case OSI_SPACE_IO:      type = OSIDEBUG_BP_OUT; break;
-    default:
-        [self message:@"The cartridge's memory has no breakpoint to break on" console:NO];
-        return;
+    case OSI_SPACE_CPU:   base = 0; break;
+    case OSI_SPACE_VRAM:  base = 0xD000; break;
+    case OSI_SPACE_COLOR: base = 0xD400; break;
+    default:              base = 0x2000; break;     /* the card's RAM */
     }
-    if (hi > 0xFFFF || osidebug_breakpoint_add(_dbg, type, space, (uint16_t)lo, (uint16_t)hi, "value != old") < 0) {
+    if (hi < lo || base + hi > 0xFFFF ||
+        osidebug_breakpoint_add(_dbg, OSIDEBUG_BP_WRITE, (uint16_t)(base + lo), (uint16_t)(base + hi),
+                                "value != old") < 0) {
         [self message:@"The breakpoint was refused" console:NO];
         return;
     }
@@ -2307,7 +1956,7 @@ static int breakpointSpace(int type)
     const int space = [self memSpaceIndex];
     if (!osisearch_parse((int)_srchKind.indexOfSelectedItem, _srchEntry.stringValue.UTF8String, pattern, &length,
                          &mask, &flags) || length <= 0) {
-        _srchNote.stringValue = @"Type hex bytes (F8 09) or some text.";
+        _srchNote.stringValue = @"Type hex bytes (A9 00) or some text.";
         return;
     }
     if (!osidebug_is_stopped(_dbg)) {
@@ -2386,7 +2035,7 @@ static int breakpointSpace(int type)
                             NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable
                     backing:NSBackingStoreBuffered
                       defer:NO];
-    win.title = [@"Channel F Debugger - " stringByAppendingString:kTabTitles[tab]];
+    win.title = [@"Challenger 1P Debugger - " stringByAppendingString:kTabTitles[tab]];
     win.releasedWhenClosed = NO;
     win.delegate = self;
     NSButton *dockBtn = [self button:@"Dock" action:@selector(dockButton:)];
@@ -2498,80 +2147,37 @@ static int breakpointSpace(int type)
 {
     osidebug_cpu c;
     osidebug_cpu_get(_dbg, &c);
-    const unsigned vals[NUM_REGS] = { c.a, c.w, c.isar, c.pc0, c.pc1, c.dc0, c.dc1 };
+    const unsigned vals[NUM_REGS] = { c.a, c.x, c.y, c.s, c.p, (unsigned)c.pc };
     for (int i = 0; i < NUM_REGS; i++) {
         if (_reg[i].currentEditor) continue;        /* never over a field being edited */
-        switch (kRegs[i].digits) {
-        case 4:  _reg[i].stringValue = [NSString stringWithFormat:@"%04X", vals[i] & 0xffff]; break;
-        case 2:  _reg[i].stringValue = [NSString stringWithFormat:@"%02X", vals[i] & 0xff]; break;
-        default: _reg[i].stringValue = [NSString stringWithFormat:@"%o.%o", (vals[i] >> 3) & 7, vals[i] & 7]; break;
-        }
+        _reg[i].stringValue = kRegs[i].digits == 4
+            ? [NSString stringWithFormat:@"%04X", vals[i] & 0xffff]
+            : [NSString stringWithFormat:@"%02X", vals[i] & 0xff];
     }
-    const int flags[5] = { c.sign, c.carry, c.zero, c.overflow, c.icb };
-    for (int i = 0; i < 5; i++) _flag[i].state = flags[i] ? NSControlStateValueOn : NSControlStateValueOff;
-    _kdepth.stringValue = c.k_depth < 0 ? [NSString stringWithFormat:@"K depth -  (r59 $%02X)", c.r[59]]
-                                        : [NSString stringWithFormat:@"K depth %d  (r59 $%02X)", c.k_depth, c.r[59]];
-    NSString *bios = c.bios == OSI_ROM_SL31253 || c.bios == OSI_ROM_SL90025
-        ? cstr(osisession_rom_item(c.bios) ? osisession_rom_item(c.bios)->file : "")
-        : @"the app's stand-in";
-    _beam.stringValue = [NSString stringWithFormat:
-        @"PC $%04X   %s, BIOS %@   line %d   cycle %d   frame %u   cycles %llu   instructions %llu   illegal %u%@",
-        c.pc & 0xffff, osi_machine_name(c.machine), bios, c.vpos, c.hpos, c.frame, (unsigned long long)c.cycles,
-        (unsigned long long)c.instructions, c.illegal_count,
-        c.illegal_pc >= 0 ? [NSString stringWithFormat:@" (last at $%04X)", c.illegal_pc & 0xffff] : @""];
-    memcpy(_lastRegs, c.r, sizeof _lastRegs);
+    const int flags[NUM_FLAGS] = { c.n, c.v, c.b, c.d, c.i, c.z, c.c };
+    for (int i = 0; i < NUM_FLAGS; i++) _flag[i].state = flags[i] ? NSControlStateValueOn : NSControlStateValueOff;
+    NSMutableString *stack = [NSMutableString string];
+    for (int i = 0; i < c.stack_n && i < (int)sizeof c.stack; i++) [stack appendFormat:@" %02X", c.stack[i]];
+    NSMutableString *line = [NSMutableString stringWithFormat:
+        @"%s   line %d  cycle %d  frame %u   cycles %llu  instructions %llu  undocumented %llu   %.3f MHz   stack%@",
+        osi_machine_name(c.machine), c.vpos, c.hpos, c.frame, (unsigned long long)c.cycles,
+        (unsigned long long)c.instructions, (unsigned long long)c.undocumented, c.cpu_hz / 1.0e6,
+        stack.length ? stack : @" (empty)"];
+    if (c.jammed) [line appendString:@"   JAM (BREAK frees it)"];
+    if (c.in_reset) [line appendString:@"   IN RESET (BREAK held)"];
+    if (c.irq) [line appendString:@"   IRQ"];
+    if (c.nmi) [line appendString:@"   NMI"];
+    _beam.stringValue = line;
 }
 
-/* The scratchpad's grid, the picked register's value and the BIOS's K stack. */
-- (void)refreshScratch
-{
-    osidebug_cpu c;
-    osidebug_cpu_get(_dbg, &c);
-    memcpy(_lastRegs, c.r, sizeof _lastRegs);
-    [_scratch setRegs:c.r isar:c.isar];
-    if (_cellIdx >= 0 && !_cellVal.currentEditor)
-        _cellVal.stringValue = [NSString stringWithFormat:@"$%02X", c.r[_cellIdx & 63]];
-
-    BOOL watched[64] = { NO };
-    for (int i = 0; i < osiwatch_count(); i++) {
-        uint32_t lo, hi;
-        if (osiwatch_space(i) == OSI_SPACE_SCRATCH && osiwatch_range(_dbg, i, &lo, &hi))
-            for (uint32_t r = lo; r <= hi && r < 64; r++) watched[r] = YES;
-    }
-    [_scratch setWatched:watched];
-    if (_memHl && _memHlSpace == OSI_SPACE_SCRATCH) [_scratch setHighlightLo:(int)_memHlLo hi:(int)_memHlHi];
-    else [_scratch setHighlightLo:-1 hi:-1];
-
-    /* the BIOS's K stack: r59 points past the saved returns in r40-r58 */
-    NSMutableString *text = [NSMutableString string];
-    if (c.k_depth < 0) {
-        [text appendFormat:@"r59 = $%02X is not a K-stack pointer (it must be even, 40-58)\n", c.r[59]];
-    } else {
-        [text appendFormat:@"depth %d   (r59 = $%02X)\n", c.k_depth, c.r[59]];
-        for (int i = c.k_depth - 1; i >= 0 && i < 10; i--) {
-            char label[64];
-            label[0] = '\0';
-            osidebug_address_label(_dbg, c.k_stack[i], label, (int)sizeof label);
-            [text appendFormat:@" [%d] $%04X  %@\n", i, c.k_stack[i], cstr(label)];
-        }
-        if (c.k_depth == 0) [text appendString:@" (empty)\n"];
-    }
-    setText(_kstack, text, NO);
-}
-
-/* The Memory tab: the scratchpad's grid, or a hex dump of the space chosen a
- * page at a time. A PROG row ends with the name of the region it lies in (one
- * osidebug_memory_map per refresh), a VRAM row with its row and column. The
- * highlighted range is the accent fill, the watched ranges the selection
- * colour. */
+/* The Memory tab: a hex dump of the space chosen a page at a time. A CPU row
+ * ends with the name of the region it lies in (one osidebug_memory_map per
+ * refresh), a screen or colour row with its row and column. The highlighted
+ * range is the accent fill, the watched ranges the selection colour. */
 - (void)refreshMem
 {
     static osidebug_region regions[MAX_REGIONS];
     const int space = [self memSpaceIndex];
-    if (space == OSI_SPACE_SCRATCH) {
-        [self refreshScratch];
-        return;
-    }
     const uint32_t size = (uint32_t)osidebug_space_size(_dbg, space);
     uint32_t base = _memBase[space];
     if (size > MEM_BYTES && base > size - MEM_BYTES) base = size - MEM_BYTES;
@@ -2584,10 +2190,16 @@ static int breakpointSpace(int type)
     memset(data, 0, sizeof data);
     const int got = osidebug_read(_dbg, space, base, data, MEM_BYTES);
     int regionCount = 0;
-    if (space == OSI_SPACE_PROG) {
+    int cols = 32;
+    if (space == OSI_SPACE_CPU) {
         regionCount = osidebug_memory_map(_dbg, regions, MAX_REGIONS);
         if (regionCount < 0) regionCount = 0;
         if (regionCount > MAX_REGIONS) regionCount = MAX_REGIONS;
+    } else if (space == OSI_SPACE_VRAM || space == OSI_SPACE_COLOR) {
+        osidebug_video v;
+        memset(&v, 0, sizeof v);
+        osidebug_video_get(_dbg, &v);
+        if (v.cols > 0) cols = v.cols;
     }
 
     uint32_t watchLo[OSIWATCH_MAX], watchHi[OSIWATCH_MAX];
@@ -2628,13 +2240,13 @@ static int breakpointSpace(int type)
             }
             if (pass == 0) [text appendString:@" "];
         }
-        if (space == OSI_SPACE_PROG) {
+        if (space == OSI_SPACE_CPU) {
             char region[64];
             region[0] = '\0';
             osimem_region_name(regions, regionCount, (uint16_t)rowBase, region, (int)sizeof region);
             [text appendFormat:@"  %s\n", region];
-        } else if (space == OSI_SPACE_VRAM) {
-            [text appendFormat:@"  row %u col %u\n", rowBase / OSIDEBUG_VRAM_COLS, rowBase % OSIDEBUG_VRAM_COLS];
+        } else if (space == OSI_SPACE_VRAM || space == OSI_SPACE_COLOR) {
+            [text appendFormat:@"  row %u col %u\n", rowBase / (uint32_t)cols, rowBase % (uint32_t)cols];
         } else {
             [text appendString:@"\n"];
         }
@@ -2663,7 +2275,7 @@ static int breakpointSpace(int type)
     if (n > DISASM_WINDOW) n = DISASM_WINDOW;
     _lineCount = n;
 
-    /* "●> 0038  F5          LABEL            PUSH AF      ; note": the
+    /* "●> FD00  AD 00 DF    LABEL            LDA   $DF00  ; note": the
      * ranges are the line, its label and its comment, for the colours */
     NSMutableString *text = [NSMutableString string];
     NSRange ranges[DISASM_WINDOW], labels[DISASM_WINDOW], notes[DISASM_WINDOW];
@@ -2813,72 +2425,26 @@ static int breakpointSpace(int type)
     }
 }
 
-static NSString *soundModeName(int mode)
+static NSString *yesNo(int value) { return value ? @"yes" : @"no"; }
+
+/* The 5-bit and 8-bit register as the bits set, "NV-BDIZC" style: a letter a
+ * set bit, a dot a clear one. */
+static NSString *bitLetters(unsigned value, const char *letters)
 {
-    switch (mode) {
-    case 1:  return @"1 kHz";
-    case 2:  return @"500 Hz";
-    case 3:  return @"120 Hz";
-    default: return @"off";
-    }
+    NSMutableString *s = [NSMutableString string];
+    const size_t n = strlen(letters);
+    for (size_t i = 0; i < n; i++) [s appendFormat:@"%c", (value >> (n - 1 - i)) & 1u ? letters[i] : '.'];
+    return s;
 }
 
-static NSString *bootStateName(int state)
-{
-    switch (state) {
-    case 0:    return @"idle";
-    case 1:    return @"transferring";
-    case 2:    return @"ready";
-    case 0x80: return @"failed";
-    default:   return @"?";
-    }
-}
-
-static NSString *bootErrName(int error)
-{
-    switch (error) {
-    case 0: return @"none";
-    case 1: return @"too big";
-    case 2: return @"truncated";
-    case 3: return @"no mapper";
-    case 4: return @"store busy";
-    default: return @"?";
-    }
-}
-
-static NSString *linkErrName(int error)
-{
-    switch (error) {
-    case 0: return @"ok";
-    case 1: return @"no link";
-    case 2: return @"timeout";
-    case 3: return @"bad frame";
-    case 4: return @"too big";
-    default: return @"?";
-    }
-}
-
-/* A hex dump, 16 bytes a line from `base`. */
-static NSString *hexDump(const uint8_t *data, int count, unsigned base)
-{
-    NSMutableString *text = [NSMutableString string];
-    for (int i = 0; i < count; i += 16) {
-        [text appendFormat:@"$%04X: ", base + (unsigned)i];
-        for (int k = 0; k < 16 && i + k < count; k++) [text appendFormat:@"%02X ", data[i + k]];
-        [text appendString:@"\n"];
-    }
-    return text;
-}
-
-/* Cart & I/O: the cartridge, then the console's ports, the 2102's latch and
- * the memory map; the port accesses, the cartridge's events and the mailbox
- * beside them. */
+/* Card & I/O: the keyboard matrix, then the FujiNet card (RAM blocks, DIP
+ * switches, floppy, pipe), the I/O registers and the memory map; the I/O
+ * register accesses beside them. */
 - (void)refreshCart
 {
     static osidebug_region regions[MAX_REGIONS];
-    static osidebug_cart_event cartEvents[CARTEV_MAX];
     static osidebug_io_event ioEvents[IOEV_MAX];
-    osidebug_cart c;
+    osidebug_card c;
     osidebug_io io;
     osidebug_video v;
     char info[256];
@@ -2886,74 +2452,50 @@ static NSString *hexDump(const uint8_t *data, int count, unsigned base)
     memset(&io, 0, sizeof io);
     memset(&v, 0, sizeof v);
     info[0] = '\0';
-    osidebug_cart_get(_dbg, &c);
-    osidebug_cart_info(_dbg, info, (int)sizeof info);
+    osidebug_card_get(_dbg, &c);
+    osidebug_card_info(_dbg, info, (int)sizeof info);
     osidebug_io_get(_dbg, &io);
     osidebug_video_get(_dbg, &v);
-    [_ioDiag setIo:&io];
+    [_keyMatrix setIo:&io];
 
     NSMutableString *s = [NSMutableString stringWithFormat:@"%@\n\n", cstr(info)];
     if (!c.present) {
-        [s appendString:@"(no cartridge in the slot)\n"];
+        [s appendString:@"(no FujiNet card on J1)\n"];
     } else {
-        [s appendFormat:@"Type        %@\n", cstr(c.type_name)];
-        const BOOL fuji = c.type_name && !strcmp(c.type_name, "FujiNet");
-        if (fuji) {
-            [s appendFormat:@"Link        %s%s\n", c.link_up ? "up" : "down", c.link_off ? " (switched off)" : ""];
-            [s appendFormat:@"Mailbox     %s   %s%s\n", c.mailbox ? "open (the app claims it)" : "closed",
-                c.app_live ? "an app is live" : "CONFIG is live", c.booted_game ? "   a game has booted" : ""];
-            [s appendFormat:@"Live image  %u bytes   CRC-32 %08X\n", c.live_size, c.live_crc];
-            if (c.staged_size)
-                [s appendFormat:@"Staged      %s%s   %u bytes   CRC-32 %08X%s\n", c.staged_app ? "a FujiNet app" : "a game",
-                    c.staged_mailbox ? " (claims the mailbox)" : "", c.staged_size, c.staged_crc,
-                    c.armed ? "   armed" : ""];
-            else
-                [s appendString:@"Staged      nothing\n"];
-            [s appendFormat:@"Pages       %d APPBANK page%s, %@ at $4800\n", c.npages, c.npages == 1 ? "" : "s",
-                c.page >= 0 ? [NSString stringWithFormat:@"page %d", c.page] : @"none"];
-            [s appendFormat:@"Swaps       %d   queue %u events waiting\n", c.swaps, c.queue_depth];
-            [s appendFormat:@"Boot        state %d (%@)   %d%%   error %d (%@)\n", c.boot_state,
-                bootStateName(c.boot_state), c.boot_pct, c.boot_err, bootErrName(c.boot_err)];
-            const uint8_t *p = c.status_page;
-            [s appendString:@"\nStatus page $FC00-$FC0F\n"];
-            [s appendFormat:@"  $FC00 ACKSEQ      $%02X\n", p[0]];
-            [s appendFormat:@"  $FC01 STATUS      $%02X  (link up %d, busy %d)\n", p[1], p[1] & 1, (p[1] >> 1) & 1];
-            [s appendFormat:@"  $FC02 ERR         %d (%@)\n", p[2], linkErrName(p[2])];
-            [s appendFormat:@"  $FC03 REPLY_CMD   $%02X%s\n", p[3], p[3] == 0x06 ? "  ACK" : p[3] == 0x15 ? "  NAK" : ""];
-            [s appendFormat:@"  $FC04 RXLEN       %u\n", p[4] | (p[5] << 8)];
-            [s appendFormat:@"  $FC06 BOOT_STATE  %d (%@)\n", p[6], bootStateName(p[6])];
-            [s appendFormat:@"  $FC07 BOOT_PCT    %d%%\n", p[7]];
-            [s appendFormat:@"  $FC08 BOOT_ERR    %d (%@)\n", p[8], bootErrName(p[8])];
-            [s appendFormat:@"  $FC09 MAGIC       %c%c   PROTO_VER %d\n", p[9] >= 0x20 && p[9] < 0x7f ? p[9] : '.',
-                p[10] >= 0x20 && p[10] < 0x7f ? p[10] : '.', p[11]];
-            [s appendFormat:@"  $FC0E TICK        %u  (a free-running 60 Hz count)\n", c.tick];
-        } else {
-            [s appendFormat:@"Software list  %@\n", c.softlist_name ? cstr(c.softlist_name) : @"(not in MAME's list)"];
-            if (c.description && c.description[0]) [s appendFormat:@"              %@\n", cstr(c.description)];
-            [s appendFormat:@"ROM          %u bytes   CRC-32 %08X\n", c.rom_size, c.rom_crc];
-            if (c.ram_size) [s appendFormat:@"RAM          %u %s\n", c.ram_size, c.ram_size == 1024 ? "bits (a 2102)" : "bytes"];
-            if (c.type_name && !strncmp(c.type_name, "Multigame", 9))
-                [s appendFormat:@"Bank latch   %d   half %d\n", c.bank, c.half];
-        }
+        [s appendFormat:@"Link         %s\n", c.link_up ? "up" : "down"];
+        [s appendFormat:@"Enabled      $%02X  RAM blocks %@  floppy %@   (bits 0-2 the RAM, bit 3 the floppy)\n",
+            c.enabled, bitLetters(c.enabled & 7, "321"), yesNo((c.enabled >> 3) & 1)];
+        [s appendFormat:@"NVRAM saved  $%02X   DIP forced off $%02X   CONFIG prefs $%02X (%@ 48x12, %@ colour, %@ 32x28)\n",
+            c.saved, c.forced_off, c.prefs, yesNo(c.prefs & 1), yesNo((c.prefs >> 1) & 1), yesNo((c.prefs >> 2) & 1)];
+        [s appendString:@"\nFloppy (PIA $C000, ACIA $C010)\n"];
+        [s appendFormat:@"  PIA  ORA $%02X DDRA $%02X CRA $%02X   ORB $%02X DDRB $%02X CRB $%02X   port A reads $%02X\n",
+            c.pia_ora, c.pia_ddra, c.pia_cra, c.pia_orb, c.pia_ddrb, c.pia_crb, c.pia_in_a];
+        [s appendFormat:@"  ACIA CR $%02X SR $%02X RDR $%02X\n", c.acia_cr, c.acia_sr, c.acia_rdr];
+        [s appendFormat:@"  drive %c   head on track A %d, B %d   head %s   write gate %s\n", c.drive ? 'B' : 'A',
+            c.track[0], c.track[1], c.head_loaded ? "loaded" : "up", c.writing ? "open" : "closed"];
+        [s appendFormat:@"  disks present %@%@   write protected %@%@   track in buffer: %@\n",
+            (c.present_mask & 1) ? @"A" : @"-", (c.present_mask & 2) ? @"B" : @"-",
+            (c.wprot_mask & 1) ? @"A" : @"-", (c.wprot_mask & 2) ? @"B" : @"-", yesNo(c.track_loaded)];
+        [s appendFormat:@"  index hole %@   %u us into the revolution   frame slot %d%@\n", yesNo(c.index),
+            c.rev_pos_us, c.slot, c.slot < 0 ? @" (in the hole)" : @""];
+        [s appendString:@"\nPipe ($C200)\n"];
+        [s appendFormat:@"  status $%02X   %d bytes waiting   %d bytes queued   tick $%02X   %s\n", c.pipe_status,
+            c.pipe_avail, c.pipe_tx, c.tick,
+            c.link_state == 0 ? "link idle" : (c.link_state == 1 ? "waiting for a reply" : "reply orphaned")];
     }
 
-    /* the console's ports: raw, complemented and decoded */
-    [s appendString:@"\nPorts (the CPU's output latches)\n"];
-    [s appendFormat:@"  port 0  $%02X  ~$%02X  strobe %s, controllers %s, panel latch $%X\n", v.port0, (uint8_t)~v.port0,
-        v.strobe ? "up" : "down", v.controllers_enabled ? "read" : "off", v.panel_latch & 0xf];
-    [s appendFormat:@"  port 1  $%02X  ~$%02X  colour value %d\n", v.port1, (uint8_t)~v.port1, v.value];
-    [s appendFormat:@"  port 4  $%02X  ~$%02X  column %d\n", v.port4, (uint8_t)~v.port4, v.col];
-    [s appendFormat:@"  port 5  $%02X  ~$%02X  row %d, sound %@\n", v.port5, (uint8_t)~v.port5, v.row,
-        soundModeName(v.sound_mode)];
-    [s appendFormat:@"The CPU reads  port 0 $%02X   port 1 $%02X   port 4 $%02X   port 5 $%02X   (active low)\n",
-        v.in0, v.in1, v.in4, v.in5];
-    [s appendFormat:@"Player 1 (right, port 1)  $%02X     Player 2 (left, port 4)  $%02X   (a bit per contact: 0 right, "
-                    @"1 left, 2 back, 3 forward, 4 CCW, 5 CW, 6 pull, 7 push)\n", io.controller[0], io.controller[1]];
-    [s appendFormat:@"Console panel  $%X  (TIME %d, MODE %d, HOLD %d, START %d)   RESET %s\n", io.panel & 0xf,
-        io.panel & 1, (io.panel >> 1) & 1, (io.panel >> 2) & 1, (io.panel >> 3) & 1, io.reset_held ? "held" : "up"];
-    if (io.has_2102)
-        [s appendFormat:@"2102 RAM  ports $%02X/$%02X   address $%03X   bit %d\n", io.ram_port, io.ram_port + 1,
-            io.ram_addr & 0x3ff, io.ram_bit];
+    /* the I/O registers */
+    [s appendString:@"\nI/O registers\n"];
+    [s appendFormat:@"  $DF00 keyboard  row select $%02X   reads $%02X   SHIFT LOCK %@   BREAK %@\n", io.row_select,
+        io.reads_as, io.shift_lock ? @"on" : @"off", io.break_held ? @"held" : @"up"];
+    [s appendFormat:@"  $D800 control   $%02X   %s, colour %@, DAC %@\n", v.d800, v.wide ? "64 x 16" : "32 x 32",
+        yesNo(v.color_on), yesNo(v.dac_on)];
+    [s appendFormat:@"  $F000 cassette  CR $%02X SR $%02X RDR $%02X TDR $%02X   %d baud   %s\n", io.acia_cr, io.acia_sr,
+        io.acia_rdr, io.acia_tdr, io.baud,
+        io.tape_playing ? "playing" : (io.tape_recording ? "recording" : "idle")];
+    if (io.tape_playing) [s appendFormat:@"                  sent %u of %u bytes\n", io.tape_pos, io.tape_len];
+    if (io.tape_recording) [s appendFormat:@"                  %u bytes recorded\n", io.tape_recorded];
+    [s appendFormat:@"  $F7C0/$F7E0     tone divisor $%02X, control $%02X\n", io.tone_div, io.ctl630];
 
     /* the memory map, once */
     [s appendString:@"\nMemory map\n"];
@@ -2964,52 +2506,50 @@ static NSString *hexDump(const uint8_t *data, int count, unsigned base)
     for (int i = 0; i < regionCount; i++)
         [s appendFormat:@"  %04X-%04X  %c%c  %@\n", regions[i].low, regions[i].high, regions[i].readable ? 'r' : '-',
                         regions[i].writable ? 'w' : '-', cstr(regions[i].name)];
-    setText(_cartText, s, NO);
+    setText(_cardText, s, NO);
 
-    setText(_mailbox, c.present ? hexDump(c.mailbox_page, (int)sizeof c.mailbox_page, 0xF800) : @"", NO);
-
-    int n = osidebug_cart_events(_dbg, cartEvents, CARTEV_MAX);
+    int n = osidebug_io_events(_dbg, ioEvents, IOEV_MAX);
     if (n < 0) n = 0;
-    NSMutableString *log = [NSMutableString stringWithString:@"frame     PC  event\n"];
-    static const char *const kinds[5] = { "?", "REG", "TX", "BANK", "SWAP" };
-    for (int i = 0; i < n; i++)
-        [log appendFormat:@"%5u  $%04X  %s reg $%02X = $%02X\n", cartEvents[i].frame, cartEvents[i].pc,
-            kinds[cartEvents[i].kind < 5 ? cartEvents[i].kind : 0], cartEvents[i].reg, cartEvents[i].value];
-    if (n == 0) [log appendString:@"(none yet)\n"];
-    setText(_cartLog, log, atEnd(_cartLog));
-
-    n = osidebug_io_events(_dbg, ioEvents, IOEV_MAX);
-    if (n < 0) n = 0;
+    if (n > IOEV_MAX) n = IOEV_MAX;
     NSMutableString *ioLog = [NSMutableString stringWithString:@"frame       cycle  PC     access\n"];
     for (int i = 0; i < n; i++)
-        [ioLog appendFormat:@"%5u %11llu  $%04X  %s port $%02X = $%02X\n", ioEvents[i].frame,
-            (unsigned long long)ioEvents[i].cycle, ioEvents[i].pc, ioEvents[i].is_write ? "OUT" : "IN ",
-            ioEvents[i].port, ioEvents[i].value];
+        [ioLog appendFormat:@"%5u %11llu  $%04X  %s $%04X = $%02X\n", ioEvents[i].frame,
+            (unsigned long long)ioEvents[i].cycle, ioEvents[i].pc, ioEvents[i].is_write ? "write" : "read ",
+            ioEvents[i].addr, ioEvents[i].value];
     if (n == 0) [ioLog appendString:@"(none yet)\n"];
     setText(_ioLog, ioLog, atEnd(_ioLog));
 }
 
-/* Sound: the beeper's mode and level, the forced-on interval, and the
- * timeline of mode changes. */
+/* Sound: the DAC and the 630's tone, and the timeline of writes to the
+ * registers that make sound. */
 - (void)refreshSound
 {
-    static osidebug_sound_event events[SNDEV_MAX];
+    static osidebug_io_event events[SNDEV_FETCH];
     osidebug_io io;
     memset(&io, 0, sizeof io);
     osidebug_io_get(_dbg, &io);
-    _soundMode.stringValue = [NSString stringWithFormat:@"Mode  %@   (%d)", soundModeName(io.sound_mode), io.sound_mode];
-    _soundLevel.doubleValue = io.sound_level;
-    _soundInfo.stringValue = [NSString stringWithFormat:@"%d / %d   forced on (the ~2 ms after a change): %s   %u mode "
-                                                        @"changes   %llu samples made",
-                              io.sound_level, SOUND_LEVEL_MAX, io.sound_forced ? "yes" : "no", io.sound_changes,
-                              (unsigned long long)io.audio_samples];
-    int n = osidebug_sound_events(_dbg, events, SNDEV_MAX);
+    _soundMode.stringValue = [NSString stringWithFormat:@"DAC %s   value $%02X   |   630 tone %s   divisor $%02X   %d Hz",
+                              io.dac_on ? "on" : "off", io.dac_value, io.tone_on ? "on" : "off", io.tone_div,
+                              io.tone_hz];
+    _soundLevel.doubleValue = io.dac_on ? io.dac_value : 0;
+    _soundInfo.stringValue = [NSString stringWithFormat:@"%u / %d   $F7E0 = $%02X   %llu samples made", io.dac_value,
+                              SOUND_LEVEL_MAX, io.ctl630, (unsigned long long)io.audio_samples];
+    int n = osidebug_io_events(_dbg, events, SNDEV_FETCH);
     if (n < 0) n = 0;
-    NSMutableString *log = [NSMutableString stringWithString:@"frame     PC  mode\n"];
-    for (int i = 0; i < n; i++)
-        [log appendFormat:@"%5u  $%04X  %@ -> %@\n", events[i].frame, events[i].pc, soundModeName(events[i].old_mode),
-                          soundModeName(events[i].mode)];
-    if (n == 0) [log appendString:@"(none yet)\n"];
+    if (n > SNDEV_FETCH) n = SNDEV_FETCH;
+    int keep[SNDEV_MAX], kept = 0;
+    for (int i = n - 1; i >= 0 && kept < SNDEV_MAX; i--) {
+        const uint16_t a = events[i].addr;
+        if (events[i].is_write && (a == 0xDF00 || a == 0xD800 || a == 0xF7C0 || a == 0xF7E0)) keep[kept++] = i;
+    }
+    NSMutableString *log = [NSMutableString stringWithString:@"frame     PC  register\n"];
+    for (int k = kept - 1; k >= 0; k--) {
+        const osidebug_io_event *e = &events[keep[k]];
+        const char *what = e->addr == 0xDF00 ? "DAC / keyboard" : (e->addr == 0xD800 ? "control"
+                           : (e->addr == 0xF7C0 ? "tone divisor" : "630 control"));
+        [log appendFormat:@"%5u  $%04X  $%04X = $%02X  %s\n", e->frame, e->pc, e->addr, e->value, what];
+    }
+    if (kept == 0) [log appendString:@"(none yet)\n"];
     setText(_soundLog, log, atEnd(_soundLog));
 }
 
@@ -3032,8 +2572,7 @@ static NSString *hexDump(const uint8_t *data, int count, unsigned base)
         int bank = -1;
         name[0] = '\0';
         if (!osidebug_symbols_get(_dbg, indices[i], &address, name, (int)sizeof name, &bank)) continue;
-        if (bank == OSIDEBUG_SYM_PORT) [text appendFormat:@"%02X    %@  port", address, padTo(cstr(name), 32)];
-        else [text appendFormat:@"%04X  %@", address, padTo(cstr(name), 32)];
+        [text appendFormat:@"%04X  %@", address, padTo(cstr(name), 32)];
         if (bank >= 0) [text appendFormat:@"  bank %d", bank];
         [text appendString:@"\n"];
         [_symAddrs addObject:@(address)];
@@ -3070,7 +2609,7 @@ static NSString *hexDump(const uint8_t *data, int count, unsigned base)
     switch (_hFilter[idx].indexOfSelectedItem) {
     case 1: filter = OSIDEBUG_TRACE_BRANCHES; break;
     case 2:
-        if (osisym_parse_range(_dbg, OSI_SPACE_PROG, _hRange[idx].stringValue.UTF8String, &rangeLo, &rangeHi)) {
+        if (osisym_parse_range(_dbg, OSI_SPACE_CPU, _hRange[idx].stringValue.UTF8String, &rangeLo, &rangeHi)) {
             lo = (uint16_t)rangeLo;
             hi = (uint16_t)rangeHi;
             filter = OSIDEBUG_TRACE_RANGE;
@@ -3119,14 +2658,14 @@ static NSString *hexDump(const uint8_t *data, int count, unsigned base)
 
     status[0] = '\0';
     if (osisession_fujinet_external(_session)) {
-        osisession_cart_status(_session, status, (int)sizeof status);
-        _fujiNote.stringValue = [NSString stringWithFormat:@"External FujiNet at %s. Cartridge: %@.",
+        osisession_card_status(_session, status, (int)sizeof status);
+        _fujiNote.stringValue = [NSString stringWithFormat:@"External FujiNet at %s. Card: %@.",
                                  osisession_boip_endpoint(_session), cstr(status)];
     } else if (!osisession_fujinet_running(_session)) {
-        _fujiNote.stringValue = @"FujiNet is off (Settings ▸ FujiNet).";
+        _fujiNote.stringValue = @"FujiNet is off (Preferences ▸ FujiNet).";
     } else {
-        osisession_cart_status(_session, status, (int)sizeof status);
-        _fujiNote.stringValue = [NSString stringWithFormat:@"FujiNet is on. Cartridge: %@.", cstr(status)];
+        osisession_card_status(_session, status, (int)sizeof status);
+        _fujiNote.stringValue = [NSString stringWithFormat:@"FujiNet is on. Card: %@.", cstr(status)];
     }
     state[0] = '\0';
     osidebug_fujinet_state(_dbg, state, (int)sizeof state);

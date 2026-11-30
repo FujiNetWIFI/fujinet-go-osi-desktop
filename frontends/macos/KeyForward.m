@@ -84,6 +84,33 @@ uint32_t OsiKeysymFromFlagsChange(NSEvent *event, int *down)
     }
 }
 
+unsigned OsiModsFromFlags(NSEventModifierFlags flags)
+{
+    unsigned m = 0;
+    if (flags & NSEventModifierFlagShift)   m |= OSI_MOD_SHIFT;
+    if (flags & NSEventModifierFlagControl) m |= OSI_MOD_CTRL;
+    if (flags & NSEventModifierFlagOption)  m |= OSI_MOD_ALT;
+    if (flags & NSEventModifierFlagCommand) m |= OSI_MOD_META;
+    return m;
+}
+
+uint32_t OsiUnicodeFromEvent(NSEvent *event)
+{
+    if ([event type] != NSEventTypeKeyDown && [event type] != NSEventTypeKeyUp) return 0;
+    NSString *chars = [event characters];
+    if ([event modifierFlags] & NSEventModifierFlagControl) {
+        /* Control turns a letter into a control code: ask for the key's own */
+        if ([chars length] == 1 && [chars characterAtIndex:0] < 0x20)
+            chars = [event charactersIgnoringModifiers];
+    }
+    if ([chars length] == 0) return 0;
+    const unichar c = [chars characterAtIndex:0];
+    if (c < 0x20 || c == 0x7f) return 0;                 /* control codes: the keysym says it */
+    if (c >= 0xF700 && c <= 0xF8FF) return 0;            /* AppKit's function-key range */
+    if (c >= 0xD800 && c <= 0xDFFF) return 0;            /* half a surrogate pair */
+    return (uint32_t)c;
+}
+
 static NSColor *colorFromRgb(uint32_t rgb)
 {
     return [NSColor colorWithSRGBRed:((rgb >> 16) & 0xff) / 255.0

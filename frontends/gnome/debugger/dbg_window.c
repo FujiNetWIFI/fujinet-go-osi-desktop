@@ -1,35 +1,35 @@
 /*
- * Debugger window (GTK4/libadwaita) over the session's Fairchild F8 / Channel F
- * debugger engine, via core/include/osidebug.h: the family's twelve-tab window.
+ * Debugger window (GTK4/libadwaita) over the session's 6502 / Challenger 1P
+ * debugger engine, via core/include/osidebug.h: the family's twelve-tab
+ * window.
  *
  * Tabs (OSI_DEBUGGER_TAB takes the number, or the start of the name):
  *   0 Console          the contract's command set, Tab completion, history
  *   1 Disassembly      breakpoint gutter (red enabled, hollow grey disabled),
  *                      follow-PC, Go to, Run to Cursor
- *   2 Memory           five spaces (PROG, SCRATCH, VRAM, CART, IO) with Go To
+ *   2 Memory           four spaces (CPU, Screen, Colour, Card RAM) with Go To
  *                      (a range is highlighted), region labels, search (hex or
- *                      text) and poke; the SCRATCH space adds the 8 x 8 octal
- *                      scratchpad grid (dbg_scratch.c) and the BIOS K stack
- *   3 Breakpoints      why it stopped; execute, read, write, access, port
- *                      in/out, VRAM and scratchpad writes, conditions, hits
+ *                      text) and poke
+ *   3 Breakpoints      why it stopped; execute, read, write and access ranges
+ *                      over CPU addresses, conditions, hits
  *   4 Watches          addresses, labels and ranges in any space, live values
- *   5 Cart & I/O       the cartridge, the memory map, the mailbox page and its
- *                      events (dbg_cart.c); controllers, the console, ports 0,
- *                      1, 4 and 5 and the 2102 latch (dbg_io.c)
+ *   5 Card & I/O       the FujiNet card (RAM blocks, DIPs, the floppy PIA/ACIA,
+ *                      drives, the pipe), the keyboard matrix, $D800, the
+ *                      cassette ACIA and the I/O event log (dbg_card.c)
  *   6 Trace            the instruction ring, live while the machine runs
  *   7 History          the same ring, read when the machine stops
  *   8 Video            dbg_video.c over osividtab.h
- *   9 Sound            the beeper, its level and the sound-mode timeline
+ *   9 Sound            the DAC, the 630's tone and the sound-register events
+ *                      (dbg_sound.c)
  *  10 Symbols          every known symbol, filtered; a row opens the disassembly
- *  11 FujiNet          every FujiBus packet on the cartridge's link, with hex
- * The registers (A, W and its flags, ISAR in octal, PC, PC0, PC1, DC0, DC1,
- * r59 the K-stack pointer; J H K Q are in the scratchpad grid) sit under the
- * tabs on every tab and are editable while the machine is stopped. Any tab
- * can be popped out into a window of its own (Pop Out, then Dock; closing that
- * window docks it); one tab always stays in the main window. A toolbar carries
- * the stepping controls, breakpoints, symbols and file saves; the family's
- * keys apply (F5 run/stop, F7 step, F8 step over, Shift+F8 step out, Shift+F7
- * frame, F9 breakpoint on the selected line, F12 close, F1 Help).
+ *  11 FujiNet          every FujiBus packet on the card's link, with hex
+ * The registers (A X Y S, P with N V B D I Z C, PC) sit under the tabs on
+ * every tab and are editable while the machine is stopped, with the cycle
+ * count, the frame and the beam's line. Any tab can be popped out into a
+ * window of its own (Pop Out, then Dock; closing that window docks it); one
+ * tab always stays in the main window. A toolbar carries the stepping
+ * controls, breakpoints, symbols and file saves; the family's keys apply (F5
+ * run/stop, F7 step, F8 step over, Shift+F8 step out, F12 close, F1 Help).
  *
  * The engine exists only while this window is showing: showing it attaches
  * (which stops the machine, as on every sibling), hiding it detaches and
@@ -67,71 +67,67 @@
 #define HIST_SHOWN 2000   /* lines on a Trace or History page */
 #define HIST_READ 65536   /* the ring */
 #define SYMBOLS_SHOWN 2000
-#define NSPACES 5
+#define NSPACES 4
 
 /* The tabs, in order; OSI_DEBUGGER_TAB takes a number or the start of a name. */
 enum {
-    TAB_CONSOLE, TAB_DISASM, TAB_MEMORY, TAB_BREAKS, TAB_WATCHES, TAB_CART, TAB_TRACE,
+    TAB_CONSOLE, TAB_DISASM, TAB_MEMORY, TAB_BREAKS, TAB_WATCHES, TAB_CARD, TAB_TRACE,
     TAB_HISTORY, TAB_VIDEO, TAB_SOUND, TAB_SYMBOLS, TAB_FUJINET, NTABS
 };
 static const char *const k_tab_names[NTABS] = {
-    "Console", "Disassembly", "Memory", "Breakpoints", "Watches", "Cart & I/O", "Trace",
+    "Console", "Disassembly", "Memory", "Breakpoints", "Watches", "Card & I/O", "Trace",
     "History", "Video", "Sound", "Symbols", "FujiNet",
 };
-/* The old tabs' names, still taken by OSI_DEBUGGER_TAB */
+/* Other names OSI_DEBUGGER_TAB takes */
 static const struct { const char *name; int tab; int space; } k_tab_aliases[] = {
-    { "prompt", TAB_CONSOLE, -1 }, { "cpu", TAB_MEMORY, OSI_SPACE_SCRATCH },
-    { "ram", TAB_MEMORY, -1 }, { "scratch", TAB_MEMORY, OSI_SPACE_SCRATCH },
-    { "io", TAB_CART, -1 }, { "i/o", TAB_CART, -1 }, { "cart", TAB_CART, -1 },
-    { "vram", TAB_VIDEO, -1 },
+    { "prompt", TAB_CONSOLE, -1 }, { "cpu", TAB_MEMORY, OSI_SPACE_CPU },
+    { "ram", TAB_MEMORY, -1 }, { "screen", TAB_MEMORY, OSI_SPACE_VRAM },
+    { "vram", TAB_MEMORY, OSI_SPACE_VRAM }, { "color", TAB_MEMORY, OSI_SPACE_COLOR },
+    { "colour", TAB_MEMORY, OSI_SPACE_COLOR },
+    { "io", TAB_CARD, -1 }, { "i/o", TAB_CARD, -1 }, { "card", TAB_CARD, -1 },
+    { "keyboard", TAB_CARD, -1 },
 };
 /* Help's contexts (data/help/help.md), one per tab */
 static const char *const k_tab_contexts[NTABS] = {
     "debugger/console", "debugger/disassembly", "debugger/memory", "debugger/breakpoints",
-    "debugger/watches", "debugger/cart", "debugger/trace", "debugger/history",
+    "debugger/watches", "debugger/card", "debugger/trace", "debugger/history",
     "debugger/video", "debugger/sound", "debugger/symbols", "debugger/fujinet",
 };
 
 /* The address spaces of the Memory tab, in the drop-down's order */
 static const int k_spaces[NSPACES] = {
-    OSI_SPACE_PROG, OSI_SPACE_SCRATCH, OSI_SPACE_VRAM, OSI_SPACE_CART, OSI_SPACE_IO };
+    OSI_SPACE_CPU, OSI_SPACE_VRAM, OSI_SPACE_COLOR, OSI_SPACE_CARD };
 static const char *const k_space_labels[NSPACES + 1] = {
-    "PROG (CPU view)", "Scratchpad", "VRAM", "Cartridge", "I/O ports", NULL };
+    "CPU", "Screen", "Colour", "Card RAM", NULL };
 
-/* The breakpoint kinds the form offers, with the space each one's range is in. */
-static const struct { const char *name; int type; int space; const char *hint; } k_bp_kinds[] = {
-    { "Execute", OSIDEBUG_BP_EXEC, OSI_SPACE_PROG, "$0802 or a label" },
-    { "Read", OSIDEBUG_BP_READ, OSI_SPACE_PROG, "$8000 or a label" },
-    { "Write", OSIDEBUG_BP_WRITE, OSI_SPACE_PROG, "$8000 or a label" },
-    { "Access", OSIDEBUG_BP_ACCESS, OSI_SPACE_PROG, "$8000 or a label (read or write)" },
-    { "Port in", OSIDEBUG_BP_IN, OSI_SPACE_IO, "port, e.g. 1 or $01" },
-    { "Port out", OSIDEBUG_BP_OUT, OSI_SPACE_IO, "port, e.g. 5 or $05" },
-    { "VRAM write", OSIDEBUG_BP_VRAM, OSI_SPACE_VRAM, "row,col e.g. 12,40" },
-    { "Scratchpad write", OSIDEBUG_BP_SCRATCH, OSI_SPACE_SCRATCH, "register, e.g. 9 or 40" },
+/* The breakpoint kinds the form offers (all over CPU addresses). */
+static const struct { const char *name; int type; const char *hint; } k_bp_kinds[] = {
+    { "Exec", OSIDEBUG_BP_EXEC, "$FD00 or a label" },
+    { "Read", OSIDEBUG_BP_READ, "$DF00 or a label" },
+    { "Write", OSIDEBUG_BP_WRITE, "$D085 or a label" },
+    { "Access", OSIDEBUG_BP_ACCESS, "$D800 or a label (read or write)" },
 };
 #define NBPKINDS ((int)G_N_ELEMENTS(k_bp_kinds))
 
 /* The register strip: name, the engine's register, the digits shown */
-enum { R_PC, R_A, R_W, R_ISAR, R_PC0, R_PC1, R_DC0, R_DC1, R_K, R_COUNT };
+enum { R_A, R_X, R_Y, R_S, R_P, R_PC, R_COUNT };
 static const struct { const char *name; int reg; int digits; const char *tip; } k_regs[R_COUNT] = {
-    { "PC", OSI_REG_PC, 4, "The instruction about to run (PC0 is one past it: the CPU has "
-                           "fetched its opcode)" },
     { "A", OSI_REG_A, 2, "The accumulator" },
-    { "W", OSI_REG_W, 2, "Status: ICB O Z C S, S set meaning positive" },
-    { "ISAR", OSI_REG_ISAR, 3, "The scratchpad pointer, in octal as upper.lower (6 bits)" },
-    { "PC0", OSI_REG_PC0, 4, "The program counter as the bus sees it" },
-    { "PC1", OSI_REG_PC1, 4, "The one return address (PI copies PC0 to PC1, POP back)" },
-    { "DC0", OSI_REG_DC0, 4, "The data counter" },
-    { "DC1", OSI_REG_DC1, 4, "The alternate data counter (XDC swaps)" },
-    { "r59", OSI_REG_R0 + 59, 2, "The BIOS K-stack pointer (J H K Q are in the scratchpad grid)" },
+    { "X", OSI_REG_X, 2, "Index register X" },
+    { "Y", OSI_REG_Y, 2, "Index register Y" },
+    { "S", OSI_REG_S, 2, "The stack pointer (page 1)" },
+    { "P", OSI_REG_P, 2, "The status byte: N V - B D I Z C" },
+    { "PC", OSI_REG_PC, 4, "The instruction about to run" },
 };
-/* W's bits as check buttons */
+/* P's bits as check buttons */
 static const struct { const char *name; const char *tip; int reg; } k_flags[] = {
-    { "S", "Sign: set when the result was positive (the F8's S is inverted)", OSI_REG_SIGN },
-    { "C", "Carry", OSI_REG_CARRY },
-    { "Z", "Zero", OSI_REG_ZERO },
-    { "O", "Overflow", OSI_REG_OVERFLOW },
-    { "ICB", "Interrupt control bit (the Channel F never interrupts)", OSI_REG_ICB },
+    { "N", "Negative", OSI_REG_N },
+    { "V", "Overflow", OSI_REG_V },
+    { "B", "Break", OSI_REG_B },
+    { "D", "Decimal mode", OSI_REG_D },
+    { "I", "Interrupt disable", OSI_REG_I },
+    { "Z", "Zero", OSI_REG_Z },
+    { "C", "Carry", OSI_REG_C },
 };
 #define NFLAGS ((int)G_N_ELEMENTS(k_flags))
 
@@ -164,8 +160,8 @@ typedef struct {
     /* the registers strip */
     GtkEntry *reg[R_COUNT];
     GtkWidget *flag[NFLAGS];
-    GtkLabel *k_depth, *info;
-    GtkWidget *pill_illegal;
+    GtkLabel *info;
+    GtkWidget *pill_jam;
     gboolean syncing;         /* the flag boxes are being set from the engine */
     gboolean force_entries;   /* a refresh may overwrite a focused entry */
 
@@ -180,8 +176,6 @@ typedef struct {
     GtkDropDown *srch_kind;
     GtkEntry *srch_entry;
     GtkLabel *srch_note;
-    GtkWidget *scratch_box;
-    DbgScratch *scratch;
 
     /* disassembly */
     GtkWidget *dis_area;
@@ -212,9 +206,8 @@ typedef struct {
     unsigned wt_gen;
     gboolean wt_built;
 
-    /* cart & i/o, sound */
-    DbgCart *cart;
-    DbgIo *io;
+    /* card & i/o, sound */
+    DbgCard *card;
 
     /* symbols */
     GtkEntry *sym_filter;
@@ -585,7 +578,7 @@ static int parse_addr(DbgWin *w, const char *text, long *out, char *err, int err
         return 1;
     }
     /* the range parser takes any expression the console does (label+3, p[ptr], pc) */
-    if (!osisym_parse_range(w->dbg, OSI_SPACE_PROG, buf, &range_lo, &range_hi)) {
+    if (!osisym_parse_range(w->dbg, OSI_SPACE_CPU, buf, &range_lo, &range_hi)) {
         g_strlcpy(err, "Not an address or a label", errsz);
         return 0;
     }
@@ -593,11 +586,11 @@ static int parse_addr(DbgWin *w, const char *text, long *out, char *err, int err
     return 1;
 }
 
-/* "vram:10,20", "scratch:r12": a space name (or the start of one) and a colon
+/* "screen:4,5", "card:1000": a space name (or the start of one) and a colon
  * before the text, for the capture variables. No prefix: the default space. */
 static const char *split_space(const char *text, int dflt, int *space)
 {
-    static const char *const names[NSPACES] = { "prog", "scratch", "vram", "cart", "io" };
+    static const char *const names[NSPACES] = { "cpu", "screen", "color", "card" };
     const char *colon = strchr(text, ':');
     int i;
     *space = dflt;
@@ -726,44 +719,31 @@ static void refresh_cpu(DbgWin *w)
     int i;
 
     osidebug_cpu_get(w->dbg, &c);
+    g_snprintf(v[R_A], sizeof v[0], "%02X", c.a);
+    g_snprintf(v[R_X], sizeof v[0], "%02X", c.x);
+    g_snprintf(v[R_Y], sizeof v[0], "%02X", c.y);
+    g_snprintf(v[R_S], sizeof v[0], "%02X", c.s);
+    g_snprintf(v[R_P], sizeof v[0], "%02X", c.p);
     if (c.pc >= 0) g_snprintf(v[R_PC], sizeof v[0], "%04X", c.pc);
     else g_strlcpy(v[R_PC], "----", sizeof v[0]);
-    g_snprintf(v[R_A], sizeof v[0], "%02X", c.a);
-    g_snprintf(v[R_W], sizeof v[0], "%02X", c.w);
-    g_snprintf(v[R_ISAR], sizeof v[0], "%o.%o", (c.isar >> 3) & 7, c.isar & 7);
-    g_snprintf(v[R_PC0], sizeof v[0], "%04X", c.pc0);
-    g_snprintf(v[R_PC1], sizeof v[0], "%04X", c.pc1);
-    g_snprintf(v[R_DC0], sizeof v[0], "%04X", c.dc0);
-    g_snprintf(v[R_DC1], sizeof v[0], "%04X", c.dc1);
-    g_snprintf(v[R_K], sizeof v[0], "%02X", c.r[59]);
     for (i = 0; i < R_COUNT; i++)
         set_entry(w, w->reg[i], v[i]);
 
     w->syncing = TRUE;
     {
-        const int f[NFLAGS] = { c.sign, c.carry, c.zero, c.overflow, c.icb };
+        const int f[NFLAGS] = { c.n, c.v, c.b, c.d, c.i, c.z, c.c };
         for (i = 0; i < NFLAGS; i++)
             gtk_check_button_set_active(GTK_CHECK_BUTTON(w->flag[i]), f[i] != 0);
     }
     w->syncing = FALSE;
 
-    if (c.k_depth >= 0) g_snprintf(buf, sizeof buf, "K depth %d", c.k_depth);
-    else g_snprintf(buf, sizeof buf, "K stack unused");
-    gtk_label_set_text(w->k_depth, buf);
-
-    gtk_widget_set_visible(w->pill_illegal, c.illegal_count != 0);
-    dbg_pill(w->pill_illegal, TRUE);
+    gtk_widget_set_visible(w->pill_jam, c.jammed || c.in_reset);
+    gtk_label_set_text(GTK_LABEL(w->pill_jam), c.jammed ? "JAM" : "RESET");
+    dbg_pill(w->pill_jam, TRUE);
     g_snprintf(buf, sizeof buf,
-               "%s   BIOS %s   line %d   cycle %d   frame %u   clocks %llu   instructions %llu",
-               osi_machine_name(c.machine),
-               c.bios == OSI_ROM_SL31253 ? "sl31253" : c.bios == OSI_ROM_SL90025 ? "sl90025"
-               : "stand-in", c.vpos, c.hpos, c.frame, (unsigned long long)c.cycles,
-               (unsigned long long)c.instructions);
-    if (c.illegal_count) {
-        char at[60];
-        g_snprintf(at, sizeof at, "   illegal %u (last $%04X)", c.illegal_count, c.illegal_pc & 0xFFFF);
-        g_strlcat(buf, at, sizeof buf);
-    }
+               "%s   cycles %llu   frame %u   line %d   cycle %d in line   %s",
+               osi_machine_name(c.machine), (unsigned long long)c.cycles, c.frame, c.vpos,
+               c.hpos, c.cpu_hz > 1000000 ? "1.97 MHz" : "0.98 MHz");
     gtk_label_set_text(w->info, buf);
 }
 
@@ -776,16 +756,6 @@ static void on_reg_activate(GtkEntry *entry, gpointer ud)
 
     if (!osidebug_is_stopped(w->dbg)) {
         toast(w, "Stop the machine to edit the registers");
-    } else if (i == R_ISAR) {
-        /* octal, "u.l" or "ul" */
-        char digits[8];
-        int n = 0;
-        const char *p;
-        for (p = text; *p && n < 6; p++)
-            if (*p >= '0' && *p <= '7') digits[n++] = *p;
-        digits[n] = '\0';
-        if (n > 0)
-            osidebug_cpu_set(w->dbg, OSI_REG_ISAR, (int)(strtol(digits, NULL, 8) & 0x3F));
     } else if (dbg_parse_num(text, &v)) {
         osidebug_cpu_set(w->dbg, k_regs[i].reg, (int)v);
     }
@@ -815,7 +785,7 @@ static void on_flag_toggled(GtkCheckButton *b, gpointer ud)
 static int mem_space_now(DbgWin *w)
 {
     const guint sel = gtk_drop_down_get_selected(w->mem_space);
-    return sel < NSPACES ? k_spaces[sel] : OSI_SPACE_PROG;
+    return sel < NSPACES ? k_spaces[sel] : OSI_SPACE_CPU;
 }
 
 /* The dump: a row is the address, 16 bytes, then the text. The highlighted
@@ -832,7 +802,7 @@ static void refresh_mem(DbgWin *w)
     const uint32_t size = (uint32_t)osidebug_space_size(w->dbg, space);
     const uint32_t base = w->mem_base[space_index(space)];
     const int digits = space_digits(w->dbg, space);
-    const int regions = space == OSI_SPACE_PROG ? osidebug_memory_map(w->dbg, map, 32) : 0;
+    const int regions = space == OSI_SPACE_CPU ? osidebug_memory_map(w->dbg, map, 32) : 0;
     int row, col, rows;
 
     memset(data, 0, sizeof data);
@@ -860,17 +830,17 @@ static void refresh_mem(DbgWin *w)
             g_string_append_c(str, (a + (uint32_t)col < size && ch >= 0x20 && ch <= 0x7E)
                                        ? (char)ch : '.');
         }
-        if (space == OSI_SPACE_PROG) {
+        if (space == OSI_SPACE_CPU) {
             /* the hardware answering at the row's first byte, from one map fetch */
             osimem_region_name(map, regions, (uint16_t)a, region, sizeof region);
             if (region[0]) g_string_append_printf(str, "  %s", region);
-        } else if (space == OSI_SPACE_VRAM) {
-            g_string_append_printf(str, "  row %d col %d-%d", (int)(a / OSIDEBUG_VRAM_COLS),
-                                   (int)(a % OSIDEBUG_VRAM_COLS), (int)(a % OSIDEBUG_VRAM_COLS) + 15);
-        } else if (space == OSI_SPACE_SCRATCH) {
-            g_string_append_printf(str, "  r%d-r%d", (int)a, (int)a + 15);
-        } else if (space == OSI_SPACE_IO) {
-            g_string_append_printf(str, "  ports $%02X-$%02X", (int)a, (int)a + 15);
+        } else if (space == OSI_SPACE_VRAM || space == OSI_SPACE_COLOR) {
+            osidebug_video vv;
+            const int cols = (osidebug_video_get(w->dbg, &vv), vv.cols > 0 ? vv.cols : 32);
+            g_string_append_printf(str, "  row %d col %d-%d", (int)(a / cols),
+                                   (int)(a % cols), (int)(a % cols) + 15);
+        } else if (space == OSI_SPACE_CARD) {
+            g_string_append_printf(str, "  $%04X", (unsigned)(0x2000 + a));
         }
         g_string_append_c(str, '\n');
     }
@@ -901,8 +871,6 @@ static void refresh_mem(DbgWin *w)
             gtk_text_buffer_apply_tag_by_name(b, "mark", &s, &e);
         }
     }
-    if (space == OSI_SPACE_SCRATCH)
-        dbg_scratch_refresh(w->scratch, !osidebug_is_stopped(w->dbg));
 }
 
 static void mem_set_base(DbgWin *w, uint32_t base)
@@ -922,7 +890,6 @@ static void on_mem_space(GObject *o, GParamSpec *ps, gpointer ud)
 {
     DbgWin *w = ud;
     (void)o; (void)ps;
-    gtk_widget_set_visible(w->scratch_box, mem_space_now(w) == OSI_SPACE_SCRATCH);
     refresh_mem(w);
 }
 
@@ -934,9 +901,6 @@ static void show_in_memory_space(DbgWin *w, int space, uint32_t lo, uint32_t hi)
     w->mem_hl_lo = lo;
     w->mem_hl_hi = hi;
     gtk_drop_down_set_selected(w->mem_space, (guint)space_index(space));
-    gtk_widget_set_visible(w->scratch_box, space == OSI_SPACE_SCRATCH);
-    if (space == OSI_SPACE_SCRATCH && lo < 64)
-        dbg_scratch_select(w->scratch, (int)lo);
     mem_set_base(w, (lo & ~0xFu) >= 4 * 16 ? (lo & ~0xFu) - 4 * 16 : 0);
 }
 
@@ -977,7 +941,7 @@ static void on_mem_write(GtkEntry *entry, gpointer ud)
         gtk_editable_set_text(GTK_EDITABLE(entry), "");
         refresh_now(w);
     } else {
-        toast(w, "Poke takes an address and hex bytes, e.g. 8010 41 42");
+        toast(w, "Poke takes an address and hex bytes, e.g. D085 41 42");
     }
     g_strfreev(parts);
 }
@@ -996,7 +960,7 @@ static void on_search(GtkWidget *button, gpointer ud)
     if (!osisearch_parse((int)gtk_drop_down_get_selected(w->srch_kind),
                          gtk_editable_get_text(GTK_EDITABLE(w->srch_entry)),
                          pat, &n, &mask, &flags)) {
-        gtk_label_set_text(w->srch_note, "Type hex bytes (F8 00) or some text");
+        gtk_label_set_text(w->srch_note, "Type hex bytes (A9 00) or some text");
         return;
     }
     if (!osidebug_is_stopped(w->dbg)) {
@@ -1233,14 +1197,14 @@ static void refresh_fujinet(DbgWin *w, gboolean force)
     int n = osidebug_fujinet_trace(w->dbg, p, TRACE_MAX), i;
 
     if (osisession_fujinet_external(w->session)) {
-        osisession_cart_status(w->session, status, sizeof status);
-        g_snprintf(note, sizeof note, "External FujiNet at %s. Cartridge: %s.",
+        osisession_card_status(w->session, status, sizeof status);
+        g_snprintf(note, sizeof note, "External FujiNet at %s. Card: %s.",
                    osisession_boip_endpoint(w->session), status);
     } else if (!osisession_fujinet_running(w->session)) {
         g_strlcpy(note, "FujiNet is off (Preferences \xe2\x96\xb8 FujiNet).", sizeof note);
     } else {
-        osisession_cart_status(w->session, status, sizeof status);
-        g_snprintf(note, sizeof note, "FujiNet is on. Cartridge: %s.", status);
+        osisession_card_status(w->session, status, sizeof status);
+        g_snprintf(note, sizeof note, "FujiNet is on. Card: %s.", status);
     }
     gtk_label_set_text(w->fuji_note, note);
     osidebug_fujinet_state(w->dbg, state, sizeof state);
@@ -1357,18 +1321,12 @@ static void refresh_bps(DbgWin *w)
 
 /* ---- symbols ------------------------------------------------------------------ */
 
-/* A row opens the disassembly at its address; a port opens the I/O space. */
+/* A row opens the disassembly at its address. */
 static void on_sym_row_activated(GtkListBox *box, GtkListBoxRow *row, gpointer ud)
 {
     DbgWin *w = ud;
     (void)box;
     if (!row) return;
-    if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "port"))) {
-        const uint32_t port = (uint32_t)GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "addr"));
-        show_in_memory_space(w, OSI_SPACE_IO, port, port);
-        show_tab(w, TAB_MEMORY);
-        return;
-    }
     gtk_check_button_set_active(w->follow_pc, FALSE);
     w->dis_top = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(row), "addr"));
     show_tab(w, TAB_DISASM);
@@ -1414,10 +1372,7 @@ static void refresh_symbols(DbgWin *w)
         GtkWidget *row_label;
         GtkWidget *row = gtk_list_box_row_new();
         char text[160];
-        const gboolean port = banks[i] == OSIDEBUG_SYM_PORT;
-        if (port)
-            g_snprintf(text, sizeof text, "port $%02X  %s", addresses[i], names[i]);
-        else if (banks[i] >= 0)
+        if (banks[i] >= 0)
             g_snprintf(text, sizeof text, "$%04X  %-32s bank %d", addresses[i], names[i], banks[i]);
         else
             g_snprintf(text, sizeof text, "$%04X  %s", addresses[i], names[i]);
@@ -1426,7 +1381,6 @@ static void refresh_symbols(DbgWin *w)
         gtk_widget_add_css_class(row_label, "monospace");
         gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(row), row_label);
         g_object_set_data(G_OBJECT(row), "addr", GINT_TO_POINTER(addresses[i]));
-        g_object_set_data(G_OBJECT(row), "port", GINT_TO_POINTER(port));
         gtk_list_box_append(w->sym_list, row);
     }
     if (matched > SYMBOLS_SHOWN)
@@ -1470,18 +1424,16 @@ static void on_wt_memory(GtkButton *b, gpointer ud)
  * one it replaced, in the space the watch is in. */
 static void break_on_change(DbgWin *w, int space, uint32_t lo, uint32_t hi)
 {
-    int type, id;
-    const char *cond = "value != old";
-    switch (space) {
-    case OSI_SPACE_PROG: type = OSIDEBUG_BP_WRITE; break;
-    case OSI_SPACE_VRAM: type = OSIDEBUG_BP_VRAM; break;
-    case OSI_SPACE_IO: type = OSIDEBUG_BP_OUT; break;
-    case OSI_SPACE_SCRATCH: type = OSIDEBUG_BP_SCRATCH; cond = ""; break;   /* already a change */
-    default:
-        toast(w, "The cartridge's own memory cannot break; watch the PROG address instead");
+    /* each space's bytes sit at CPU addresses: the screen and colour memory
+     * in $D000-$D7FF, the card's RAM from $2000 */
+    static const uint32_t base[NSPACES] = { 0x0000, 0xD000, 0xD400, 0x2000 };
+    int id;
+    if (space < 0 || space >= NSPACES || hi + base[space] > 0xFFFF) {
+        toast(w, "That range cannot break");
         return;
     }
-    id = osidebug_breakpoint_add(w->dbg, type, space, (uint16_t)lo, (uint16_t)hi, cond);
+    id = osidebug_breakpoint_add(w->dbg, OSIDEBUG_BP_WRITE, (uint16_t)(lo + base[space]),
+                                 (uint16_t)(hi + base[space]), "value != old");
     toast(w, id < 0 ? "The breakpoint was refused" : "Breaking when it changes");
 }
 
@@ -1561,7 +1513,7 @@ static void on_wt_add(GtkWidget *wgt, gpointer ud)
     DbgWin *w = ud;
     const guint sel = gtk_drop_down_get_selected(w->wt_space);
     (void)wgt;
-    if (osiwatch_add(sel < NSPACES ? k_spaces[sel] : OSI_SPACE_PROG,
+    if (osiwatch_add(sel < NSPACES ? k_spaces[sel] : OSI_SPACE_CPU,
                      gtk_editable_get_text(GTK_EDITABLE(w->wt_entry))) < 0) {
         toast(w, "Type an address, a label, an expression or a range");
         return;
@@ -1607,9 +1559,9 @@ static void refresh_hist(DbgWin *w, int idx, gboolean force)
     switch (gtk_drop_down_get_selected(w->h_filter[idx])) {
     case 1: filter = OSIDEBUG_TRACE_BRANCHES; break;
     case 2:
-        if (!osisym_parse_range(w->dbg, OSI_SPACE_PROG,
+        if (!osisym_parse_range(w->dbg, OSI_SPACE_CPU,
                                 gtk_editable_get_text(GTK_EDITABLE(w->h_range[idx])), &lo, &hi)) {
-            gtk_label_set_text(w->h_note[idx], "Type a range: 0802-08FF, a label, label..label");
+            gtk_label_set_text(w->h_note[idx], "Type a range: FD00-FDFF, a label, label..label");
             return;
         }
         filter = OSIDEBUG_TRACE_RANGE;
@@ -1663,8 +1615,8 @@ static void refresh_tab(DbgWin *w, int tab)
     case TAB_MEMORY: refresh_mem(w); break;
     case TAB_BREAKS: refresh_bps(w); break;
     case TAB_WATCHES: refresh_watches(w); break;
-    case TAB_CART: dbg_cart_refresh(w->cart, live); dbg_io_refresh(w->io, live); break;
-    case TAB_SOUND: dbg_sound_refresh(w->io, live); break;
+    case TAB_CARD: dbg_card_refresh(w->card, live); break;
+    case TAB_SOUND: dbg_sound_refresh(w->card, live); break;
     case TAB_SYMBOLS: refresh_symbols(w); break;
     case TAB_TRACE: refresh_hist(w, 0, FALSE); break;
     case TAB_HISTORY: refresh_hist(w, 1, FALSE); break;
@@ -1928,30 +1880,12 @@ static void bp_remove_clicked(GtkButton *b, gpointer ud)
     refresh_now(w);
 }
 
-/* One end of a breakpoint's range, in the kind's own units. */
+/* One end of a breakpoint's range: a CPU address, a label or an expression. */
 static int bp_parse(DbgWin *w, int kind, const char *text, long *out)
 {
-    long row, col;
-    char *comma;
     char err[128];
-
-    switch (k_bp_kinds[kind].space) {
-    case OSI_SPACE_PROG:
-        return parse_addr(w, text, out, err, sizeof err);
-    case OSI_SPACE_VRAM:
-        /* row,col, or a bare cell number */
-        if ((comma = strchr(text, ',')) != NULL) {
-            g_autofree char *r = g_strndup(text, (gsize)(comma - text));
-            if (!dbg_parse_dec(r, &row) || !dbg_parse_dec(comma + 1, &col) ||
-                row < 0 || row >= OSIDEBUG_VRAM_ROWS || col < 0 || col >= OSIDEBUG_VRAM_COLS)
-                return 0;
-            *out = row * OSIDEBUG_VRAM_COLS + col;
-            return 1;
-        }
-        return dbg_parse_dec(text, out);
-    default:
-        return dbg_parse_dec(text, out);
-    }
+    (void)kind;
+    return parse_addr(w, text, out, err, sizeof err);
 }
 
 static void on_bp_type_changed(GObject *o, GParamSpec *ps, gpointer ud)
@@ -1996,11 +1930,10 @@ static void on_bp_add(GtkWidget *wgt, gpointer ud)
         bp_error(w, "Out of range");
         return;
     }
-    id = osidebug_breakpoint_add(w->dbg, k_bp_kinds[sel].type, k_bp_kinds[sel].space,
-                                 (uint16_t)a, (uint16_t)b,
+    id = osidebug_breakpoint_add(w->dbg, k_bp_kinds[sel].type, (uint16_t)a, (uint16_t)b,
                                  gtk_editable_get_text(GTK_EDITABLE(w->bp_cond)));
     if (id < 0) {
-        bp_error(w, "The condition does not parse, or the range is outside its space");
+        bp_error(w, "The condition does not parse");
         return;
     }
     bp_error(w, "");
@@ -2022,7 +1955,7 @@ static void on_break_at(GtkEntry *entry, gpointer ud)
         return;
     }
     if (!osidebug_breakpoint_check(w->dbg, (uint16_t)address))
-        osidebug_breakpoint_add(w->dbg, OSIDEBUG_BP_EXEC, OSI_SPACE_PROG, (uint16_t)address,
+        osidebug_breakpoint_add(w->dbg, OSIDEBUG_BP_EXEC, (uint16_t)address,
                                 (uint16_t)address, "");
     gtk_editable_set_text(GTK_EDITABLE(entry), "");
     refresh_now(w);
@@ -2084,38 +2017,24 @@ static void on_symbols(GtkWidget *b, gpointer ud)
     GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
     GtkFileFilter *syms = gtk_file_filter_new();
     GtkFileFilter *all = gtk_file_filter_new();
-    const char *cart = osisession_cart_path(w->session);
     (void)b;
 
-    gtk_file_filter_set_name(syms, "Symbol files (*.map, *.lst, *.sym, *.txt)");
+    gtk_file_filter_set_name(syms, "Symbol files (*.lbl, *.map, *.sym, *.txt)");
+    gtk_file_filter_add_suffix(syms, "lbl");
     gtk_file_filter_add_suffix(syms, "map");
-    gtk_file_filter_add_suffix(syms, "lst");
     gtk_file_filter_add_suffix(syms, "sym");
     gtk_file_filter_add_suffix(syms, "txt");
     gtk_file_filter_set_name(all, "All files");
     gtk_file_filter_add_pattern(all, "*");
     g_list_store_append(filters, syms);
     g_list_store_append(filters, all);
-    gtk_file_dialog_set_title(dlg, "Load Symbols (AS .map / .lst, or AAAA name)");
+    gtk_file_dialog_set_title(dlg, "Load Symbols (ld65 .lbl / .map, or AAAA name)");
     gtk_file_dialog_set_filters(dlg, G_LIST_MODEL(filters));
-    /* a program's symbols usually sit beside it */
-    if (cart && *cart) {
-        g_autofree char *dir = g_path_get_dirname(cart);
-        g_autoptr(GFile) folder = g_file_new_for_path(dir);
-        gtk_file_dialog_set_initial_folder(dlg, folder);
-    }
     gtk_file_dialog_open(dlg, w->win, NULL, on_symbols_chosen, w);
     g_object_unref(syms);
     g_object_unref(all);
     g_object_unref(filters);
     g_object_unref(dlg);
-}
-
-/* <cart>.map/.lst next to the opened cartridge, no picker needed. */
-static void on_symbols_beside(GtkButton *b, gpointer ud)
-{
-    popdown_of(GTK_WIDGET(b));
-    load_symbols(ud, NULL);
 }
 
 static void on_save_chosen(GObject *src, GAsyncResult *res, gpointer ud)
@@ -2254,7 +2173,7 @@ static void pop_out_tab(DbgWin *w, int tab)
     gtk_notebook_remove_page(w->notebook, gtk_notebook_page_num(w->notebook, page));
 
     win = GTK_WINDOW(adw_window_new());
-    g_snprintf(title, sizeof title, "Channel F Debugger - %s", k_tab_names[tab]);
+    g_snprintf(title, sizeof title, "Debugger - %s", k_tab_names[tab]);
     gtk_window_set_title(win, title);
     gtk_window_set_icon_name(win, osi_icon_name());
     gtk_window_set_default_size(win, 800, 560);
@@ -2337,15 +2256,16 @@ static GtkWidget *build_toolbar(DbgWin *w)
     GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     GtkWidget *stepping = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     GtkWidget *tools = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    GtkWidget *b, *sym, *sympop, *beside, *save, *pop, *popbox;
+    GtkWidget *b, *sym, *save, *pop, *popbox;
     static const struct { const char *kind, *title, *file; } saves[] = {
-        { "dis", "Disassembly ($0000-$47FF as code)", "disassembly.asm" },
-        { "mailbox", "Mailbox ($F800-$FFFF)", "mailbox.bin" },
-        { "vram", "Video RAM (8192 bytes)", "vram.bin" },
-        { "scratch", "Scratchpad (64 bytes)", "scratch.bin" },
-        { "cart", "Cartridge image", "cartridge.bin" },
-        { "screen", "Screen (PPM)", "screen.ppm" },
-        { "vramshot", "Whole VRAM view (PPM)", "vram.ppm" },
+        { "dis", "Disassembly ($0000-$FFFF as code)", "disassembly.asm" },
+        { "mem", "Memory (the 64K CPU view)", "memory.bin" },
+        { "vram", "Screen memory (1K)", "screen.bin" },
+        { "color", "Colour memory (1K)", "colour.bin" },
+        { "card", "Card RAM (24K)", "card.bin" },
+        { "screen", "Screen picture (PPM)", "screen.ppm" },
+        { "raster", "Whole raster (PPM)", "raster.ppm" },
+        { "text", "Screen text", "screen.txt" },
         { "regs", "Registers (text)", "registers.txt" } };
     unsigned i;
 
@@ -2376,17 +2296,9 @@ static GtkWidget *build_toolbar(DbgWin *w)
     g_signal_connect(w->break_at, "activate", G_CALLBACK(on_break_at), w);
     gtk_box_append(GTK_BOX(tools), dbg_labeled("Break at", GTK_WIDGET(w->break_at)));
 
-    /* Load Symbols: a file, or (the arrow) the files beside the cartridge */
-    sym = adw_split_button_new();
-    adw_split_button_set_label(ADW_SPLIT_BUTTON(sym), "Symbols\xe2\x80\xa6");
-    adw_split_button_set_dropdown_tooltip(ADW_SPLIT_BUTTON(sym), "More ways to load symbols");
+    /* Load Symbols: a file (ld65 -Ln .lbl, a .map, a plain list); Clear drops them */
+    sym = gtk_button_new_with_label("Load Symbols\xe2\x80\xa6");
     g_signal_connect(sym, "clicked", G_CALLBACK(on_symbols), w);
-    sympop = gtk_popover_new();
-    beside = gtk_button_new_with_label("Beside the Cartridge (.map, .lst, .sym)");
-    gtk_widget_add_css_class(beside, "flat");
-    g_signal_connect(beside, "clicked", G_CALLBACK(on_symbols_beside), w);
-    gtk_popover_set_child(GTK_POPOVER(sympop), beside);
-    adw_split_button_set_popover(ADW_SPLIT_BUTTON(sym), GTK_POPOVER(sympop));
     gtk_box_append(GTK_BOX(tools), sym);
 
     save = gtk_menu_button_new();
@@ -2427,8 +2339,8 @@ static GtkWidget *build_console(DbgWin *w)
     dbg_log_make(w->console_out);
     w->console_in = GTK_ENTRY(gtk_entry_new());
     gtk_entry_set_placeholder_text(w->console_in,
-        "Command (help, step, break, bpa, bpv, watch, find, print, mem, poke, scratch, kstack, vram, "
-        "video, cart, ...) \xe2\x80\x94 Tab completes, Up/Down recall");
+        "Command (help, step, break, bpr, bpw, bpa, watch, find, print, mem, poke, stack, video, "
+        "keys, card, ...) \xe2\x80\x94 Tab completes, Up/Down recall");
     gtk_widget_set_hexpand(GTK_WIDGET(w->console_in), TRUE);
     g_signal_connect(w->console_in, "activate", G_CALLBACK(on_console), w);
     /* ahead of the entry's own text handling, so Tab and Up/Down are ours */
@@ -2441,15 +2353,14 @@ static GtkWidget *build_console(DbgWin *w)
     gtk_box_append(GTK_BOX(box), scroll);
     gtk_box_append(GTK_BOX(box), GTK_WIDGET(w->console_in));
     dbg_set_text_follow(w->console_out,
-        "Channel F debugger console (the Fairchild F8 / F3850, the 128 x 64 video RAM and the "
-        "FujiNet cartridge). Type 'help' for every command. Numbers: $0802, 0x802, 802h, o17 "
-        "(octal).\n", TRUE);
+        "Challenger 1P debugger console (the 6502, the screen and colour memory, the keyboard "
+        "and the FujiNet card). Type 'help' for every command. Numbers: $D000, 0xD000, D000h, "
+        "%1010, o17 (octal).\n", TRUE);
     return dbg_padded(box);
 }
 
-/* Under the notebook, on every tab: A, W and its flags, ISAR in octal, PC, PC0,
- * PC1, DC0, DC1 and r59 (Enter sets one while the machine is stopped), the
- * K-stack depth, and where the beam is. */
+/* Under the notebook, on every tab: A X Y S, P and its flags, PC (Enter sets
+ * one while the machine is stopped), and the cycle count, frame and line. */
 static GtkWidget *reg_entry(DbgWin *w, int i)
 {
     w->reg[i] = GTK_ENTRY(dbg_hex_entry(k_regs[i].digits));
@@ -2463,33 +2374,24 @@ static GtkWidget *build_regs(DbgWin *w)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
     GtkWidget *row1 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget *row2 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget *row3 = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    int i;
+    int i, f;
 
-    for (i = R_PC; i <= R_ISAR; i++) {
+    for (i = R_A; i <= R_P; i++)
         gtk_box_append(GTK_BOX(row1), dbg_labeled(k_regs[i].name, reg_entry(w, i)));
-        if (i == R_W) {
-            int f;
-            for (f = 0; f < NFLAGS; f++) {
-                w->flag[f] = gtk_check_button_new_with_label(k_flags[f].name);
-                gtk_widget_set_tooltip_text(w->flag[f], k_flags[f].tip);
-                g_object_set_data(G_OBJECT(w->flag[f]), "flag", GINT_TO_POINTER(f));
-                g_signal_connect(w->flag[f], "toggled", G_CALLBACK(on_flag_toggled), w);
-                gtk_box_append(GTK_BOX(row1), w->flag[f]);
-            }
-        }
+    for (f = 0; f < NFLAGS; f++) {
+        w->flag[f] = gtk_check_button_new_with_label(k_flags[f].name);
+        gtk_widget_set_tooltip_text(w->flag[f], k_flags[f].tip);
+        g_object_set_data(G_OBJECT(w->flag[f]), "flag", GINT_TO_POINTER(f));
+        g_signal_connect(w->flag[f], "toggled", G_CALLBACK(on_flag_toggled), w);
+        gtk_box_append(GTK_BOX(row1), w->flag[f]);
     }
-    for (i = R_PC0; i <= R_K; i++)
-        gtk_box_append(GTK_BOX(row2), dbg_labeled(k_regs[i].name, reg_entry(w, i)));
-    w->k_depth = GTK_LABEL(gtk_label_new(""));
-    gtk_widget_add_css_class(GTK_WIDGET(w->k_depth), "dim-label");
-    gtk_box_append(GTK_BOX(row2), GTK_WIDGET(w->k_depth));
-    w->pill_illegal = gtk_label_new("ILLEGAL");
-    gtk_widget_add_css_class(w->pill_illegal, "osi-pill");
-    gtk_widget_set_tooltip_text(w->pill_illegal, "An illegal opcode has been executed");
-    dbg_pill(w->pill_illegal, TRUE);
-    gtk_box_append(GTK_BOX(row2), w->pill_illegal);
+    gtk_box_append(GTK_BOX(row1), dbg_labeled(k_regs[R_PC].name, reg_entry(w, R_PC)));
+    w->pill_jam = gtk_label_new("JAM");
+    gtk_widget_add_css_class(w->pill_jam, "osi-pill");
+    gtk_widget_set_tooltip_text(w->pill_jam, "The CPU jammed (BREAK frees it) or BREAK is held");
+    dbg_pill(w->pill_jam, TRUE);
+    gtk_box_append(GTK_BOX(row1), w->pill_jam);
 
     w->info = GTK_LABEL(gtk_label_new(""));
     gtk_widget_add_css_class(GTK_WIDGET(w->info), "dim-label");
@@ -2499,7 +2401,6 @@ static GtkWidget *build_regs(DbgWin *w)
     gtk_box_append(GTK_BOX(row3), GTK_WIDGET(w->info));
 
     gtk_box_append(GTK_BOX(box), row1);
-    gtk_box_append(GTK_BOX(box), row2);
     gtk_box_append(GTK_BOX(box), row3);
     return dbg_padded(box);
 }
@@ -2517,9 +2418,9 @@ static GtkWidget *build_search_bar(DbgWin *w)
     g_signal_connect(prev, "clicked", G_CALLBACK(on_search), w);
     w->srch_kind = GTK_DROP_DOWN(gtk_drop_down_new_from_strings(kinds));
     gtk_widget_set_tooltip_text(GTK_WIDGET(w->srch_kind),
-                                "Hex bytes (F8 00) or text (one byte per character, any case)");
+                                "Hex bytes (A9 00) or text (one byte per character, any case)");
     w->srch_entry = GTK_ENTRY(gtk_entry_new());
-    gtk_entry_set_placeholder_text(w->srch_entry, "search this space: F8 00, or text");
+    gtk_entry_set_placeholder_text(w->srch_entry, "search this space: A9 00, or text");
     gtk_widget_set_hexpand(GTK_WIDGET(w->srch_entry), TRUE);
     g_object_set_data(G_OBJECT(w->srch_entry), "next-button", next);
     g_signal_connect(w->srch_entry, "activate", G_CALLBACK(on_search_activate), w);
@@ -2537,33 +2438,28 @@ static GtkWidget *build_search_bar(DbgWin *w)
     return bar;
 }
 
-static void on_scratch_changed(gpointer ud)
-{
-    refresh_now(ud);
-}
-
 static GtkWidget *build_memory(DbgWin *w)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     GtkWidget *mem = dbg_mono_view(&w->mem_view, FALSE);
     GtkWidget *edit = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    GtkWidget *up, *down, *scratch_root;
+    GtkWidget *up, *down;
 
     w->mem_space = GTK_DROP_DOWN(gtk_drop_down_new_from_strings(k_space_labels));
     g_signal_connect(w->mem_space, "notify::selected", G_CALLBACK(on_mem_space), w);
     w->mem_goto = GTK_ENTRY(gtk_entry_new());
     gtk_editable_set_width_chars(GTK_EDITABLE(w->mem_goto), 16);
-    gtk_entry_set_placeholder_text(w->mem_goto, "$0802 / label / lo-hi");
+    gtk_entry_set_placeholder_text(w->mem_goto, "$D000 / label / lo-hi");
     gtk_widget_set_tooltip_text(GTK_WIDGET(w->mem_goto),
         "An address, a label, an expression or a range in the space showing "
-        "(r12 or j/h/k/q in the scratchpad, row,col in the VRAM, a port or its name in I/O)");
+        "(row,col in the screen and colour memory)");
     g_signal_connect(w->mem_goto, "activate", G_CALLBACK(on_mem_goto), w);
     w->mem_write = GTK_ENTRY(gtk_entry_new());
     gtk_editable_set_width_chars(GTK_EDITABLE(w->mem_write), 14);
-    gtk_entry_set_placeholder_text(w->mem_write, "8010 41 42");
+    gtk_entry_set_placeholder_text(w->mem_write, "D085 41 42");
     gtk_widget_set_tooltip_text(GTK_WIDGET(w->mem_write),
-        "Address, then hex bytes, into the space showing: the cartridge's RAM, a VRAM cell (0-3), "
-        "a register, a port's latch. ROM and the BIOS ignore it.");
+        "Address, then hex bytes, into the space showing: RAM, the screen, the colour memory, "
+        "the card's RAM and $D800. ROM and the I/O registers ignore it.");
     g_signal_connect(w->mem_write, "activate", G_CALLBACK(on_mem_write), w);
     up = gtk_button_new_with_label("Page Up");
     down = gtk_button_new_with_label("Page Down");
@@ -2577,14 +2473,8 @@ static GtkWidget *build_memory(DbgWin *w)
     gtk_box_append(GTK_BOX(edit), down);
     gtk_box_append(GTK_BOX(edit), dbg_labeled("Poke (address bytes)", GTK_WIDGET(w->mem_write)));
 
-    /* the scratchpad's grid and the BIOS K stack, over the dump of that space */
-    w->scratch = dbg_scratch_new(w->session, w->dbg, on_scratch_changed, w, &scratch_root);
-    w->scratch_box = scratch_root;
-    gtk_widget_set_visible(w->scratch_box, FALSE);
-
     gtk_box_append(GTK_BOX(box), edit);
     gtk_box_append(GTK_BOX(box), build_search_bar(w));
-    gtk_box_append(GTK_BOX(box), w->scratch_box);
     gtk_box_append(GTK_BOX(box), mem);
     /* the highlight covers a few bytes, not a paragraph */
     gtk_text_buffer_create_tag(gtk_text_view_get_buffer(w->mem_view), "mark",
@@ -2694,11 +2584,10 @@ static GtkWidget *build_breaks(DbgWin *w)
     gtk_widget_add_css_class(GTK_WIDGET(w->bp_msg), "osi-accent-text");
     gtk_label_set_xalign(w->bp_msg, 0);
     gtk_label_set_wrap(w->bp_msg, TRUE);
-    hint = dbg_hint("A VRAM breakpoint takes a cell as row,col (decimal) and stops after the "
-                    "strobe that wrote it; a scratchpad one a register number and stops when "
-                    "it changes; a port one a port number. A condition is an expression like "
-                    "the console's (a, isar, pc0, p[$8000]); `value`, `addr`, `row`, `col`, "
-                    "`port` and `old` describe the access.", 60);
+    hint = dbg_hint("A breakpoint covers a CPU address or a range (start and end). Exec stops "
+                    "before the instruction runs; Read, Write and Access stop on data accesses. "
+                    "A condition is an expression like the console's (a, x, pc, [$D000]); "
+                    "`value`, `addr` and `old` describe the access.", 60);
     g_object_unref(kinds);
 
     w->bp_stop = GTK_LABEL(gtk_label_new(""));
@@ -2751,30 +2640,15 @@ static GtkWidget *build_watches(DbgWin *w)
     return dbg_padded(box);
 }
 
-/* The cartridge's state and the memory map on the left; the console's
- * controllers, ports and the 2102, then the cartridge's mailbox page and
- * events on the right, in a scroller. */
-static GtkWidget *build_cart(DbgWin *w)
+/* The FujiNet card, the keyboard matrix, $D800, the cassette and the I/O
+ * event log; the same file makes the Sound page. */
+static GtkWidget *build_card(DbgWin *w)
 {
-    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
-    GtkWidget *right = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    GtkWidget *scroll = gtk_scrolled_window_new();
-    GtkWidget *state_root, *mailbox_root, *io_root, *sound_root;
+    GtkWidget *card_root, *sound_root;
 
-    w->cart = dbg_cart_new(w->session, w->dbg, &state_root, &mailbox_root);
-    w->io = dbg_io_new(w->session, w->dbg, &io_root, &sound_root);
+    w->card = dbg_card_new(w->session, w->dbg, &card_root, &sound_root);
     w->pages[TAB_SOUND] = sound_root;
-    gtk_box_append(GTK_BOX(right), io_root);
-    gtk_box_append(GTK_BOX(right), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
-    gtk_box_append(GTK_BOX(right), mailbox_root);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), right);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC,
-                                   GTK_POLICY_AUTOMATIC);
-    gtk_widget_set_hexpand(scroll, TRUE);
-    gtk_widget_set_vexpand(scroll, TRUE);
-    gtk_box_append(GTK_BOX(box), state_root);
-    gtk_box_append(GTK_BOX(box), scroll);
-    return dbg_padded(box);
+    return card_root;
 }
 
 /* A filter over every known symbol, built-in and loaded; a row opens the
@@ -2852,7 +2726,7 @@ static GtkWidget *build_hist(DbgWin *w, int idx)
     return dbg_padded(box);
 }
 
-/* The packets left (a note and Clear over them), the cartridge's mailbox right. */
+/* The packets left (a note and Clear over them), the card's link, pipe and floppy state right. */
 static GtkWidget *build_fujinet(DbgWin *w)
 {
     GtkWidget *paned = gtk_paned_new(GTK_ORIENTATION_HORIZONTAL);
@@ -2875,7 +2749,7 @@ static GtkWidget *build_fujinet(DbgWin *w)
     gtk_box_append(GTK_BOX(left), dbg_mono_view(&w->fuji_text, FALSE));
     dbg_log_make(w->fuji_text);
 
-    gtk_box_append(GTK_BOX(right), dbg_heading("The cartridge's mailbox"));
+    gtk_box_append(GTK_BOX(right), dbg_heading("The card's link, pipe and floppy"));
     gtk_box_append(GTK_BOX(right), dbg_mono_view(&w->fuji_state, FALSE));
     gtk_text_view_set_wrap_mode(w->fuji_state, GTK_WRAP_WORD_CHAR);
 
@@ -2901,9 +2775,7 @@ static void on_win_finalized(gpointer data, GObject *where)
     if (w->bp_sig) g_string_free(w->bp_sig, TRUE);
     if (w->wt_labels) g_ptr_array_unref(w->wt_labels);
     if (w->sym_sig) g_string_free(w->sym_sig, TRUE);
-    dbg_scratch_free(w->scratch);
-    dbg_io_free(w->io);
-    dbg_cart_free(w->cart);
+    dbg_card_free(w->card);
     g_free(w);
 }
 
@@ -2992,7 +2864,7 @@ void osi_debugger_show(GtkWindow *parent, osisession *session)
     w->pages[TAB_MEMORY] = build_memory(w);
     w->pages[TAB_BREAKS] = build_breaks(w);
     w->pages[TAB_WATCHES] = build_watches(w);
-    w->pages[TAB_CART] = build_cart(w);          /* also makes the Sound page */
+    w->pages[TAB_CARD] = build_card(w);          /* also makes the Sound page */
     w->pages[TAB_TRACE] = build_hist(w, 0);
     w->pages[TAB_HISTORY] = build_hist(w, 1);
     w->pages[TAB_VIDEO] = dbg_video_new(w->dbg);
@@ -3006,10 +2878,8 @@ void osi_debugger_show(GtkWindow *parent, osisession *session)
     gtk_box_append(GTK_BOX(root), build_regs(w));
     tab = tab_from_env("OSI_DEBUGGER_TAB", &space);
     if (tab >= 0) gtk_notebook_set_current_page(w->notebook, tab);
-    if (space >= 0) {
+    if (space >= 0)
         gtk_drop_down_set_selected(w->mem_space, (guint)space_index(space));
-        gtk_widget_set_visible(w->scratch_box, space == OSI_SPACE_SCRATCH);
-    }
     g_signal_connect(notebook, "switch-page", G_CALLBACK(on_switch_page), w);
     osi_help_set_context(w->win, k_tab_contexts[current_tab(w)]);
 
@@ -3043,17 +2913,17 @@ void osi_debugger_show(GtkWindow *parent, osisession *session)
             int entry;
             for (entry = 0; entries[entry]; entry++)
                 if (*g_strstrip(entries[entry])) {
-                    const char *text = split_space(entries[entry], OSI_SPACE_PROG, &sp);
+                    const char *text = split_space(entries[entry], OSI_SPACE_CPU, &sp);
                     osiwatch_add(sp, text);
                 }
             g_strfreev(entries);
         }
         if (wb && *wb) {
-            const char *text = split_space(wb, OSI_SPACE_PROG, &sp);
+            const char *text = split_space(wb, OSI_SPACE_CPU, &sp);
             if (osisym_parse_range(w->dbg, sp, text, &lo, &hi)) break_on_change(w, sp, lo, hi);
         }
         if (mg && *mg) {
-            const char *text = split_space(mg, OSI_SPACE_PROG, &sp);
+            const char *text = split_space(mg, OSI_SPACE_CPU, &sp);
             if (osisym_parse_range(w->dbg, sp, text, &lo, &hi)) show_in_memory_space(w, sp, lo, hi);
         }
         if (g_getenv("OSI_HISTORY")) osidebug_trace_enable(w->dbg, 1);

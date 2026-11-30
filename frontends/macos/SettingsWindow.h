@@ -1,7 +1,6 @@
 /*
- * The Settings window: Machine, Display & Audio, Input, FujiNet and ROMs
- * pages, the same settings (keys and defaults) as the other frontends'
- * Preferences.
+ * The Preferences window: Machine, Display & Audio, Input and FujiNet pages,
+ * the same settings (keys and defaults) as the other frontends' Preferences.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #pragma once
@@ -15,20 +14,21 @@
 /* Live display changes (the app's menu and view follow). */
 - (void)settingsSetAspect:(int)aspect;
 - (void)settingsSetSmooth:(BOOL)smooth;
+/* Typing or Positional (osi_keymode): live; the menu follows. */
+- (void)settingsSetKeyMode:(int)mode;
 - (void)settingsOpenWebUI;
-/* The ROMs page's Import… (folder NO) and Import a Folder… (folder YES). */
-- (void)settingsImportRoms:(BOOL)folder;
 /* The window closed. needsRestart: a machine or host option changed, so the
- * console is power-cycled (osisession_restart) and a toast says so. */
+ * C1P is power-cycled (osisession_restart), once, and a toast says so. */
 - (void)settingsClosed:(BOOL)needsRestart;
 @end
 
 @interface OsiSettingsWindow : NSObject <NSWindowDelegate, NSTabViewDelegate>
 - (instancetype)initWithSession:(osisession *)session delegate:(id<OsiSettingsDelegate>)delegate;
 - (void)show;
-/* The machine and BIOS notes, the Web UI line and the ROM states, from the
- * session (after a restart or an import). */
+/* The Web UI line, after a restart. */
 - (void)refresh;
 /* The View menu changed the picture: the popup and the box follow. */
 - (void)syncDisplay;
+/* The Machine menu changed the key mode: the popup follows. */
+- (void)syncInput;
 @end

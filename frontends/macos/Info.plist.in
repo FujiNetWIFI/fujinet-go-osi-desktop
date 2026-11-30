@@ -38,41 +38,42 @@
   <true/>
   <key>NSPrincipalClass</key>
   <string>NSApplication</string>
-  <!-- .osi is the Channel F cartridge dump's own extension, so the app owns
-       it. A raw .bin is every other machine's too: the app takes it as an
-       alternate (listed in Finder's Open With, never the default), as it does
-       a zip holding one cartridge image. (.rom is the BIOS's extension, not a
-       cartridge's: a dropped BIOS is imported, so it is not listed.) No UTI
-       is invented for any of them: Launch Services matches by extension. -->
+  <!-- .65d and .os5 are OS-65D disk images and the cassette extensions are
+       the C1P's BASIC and monitor tape files: the app owns the disks and
+       takes the tapes as an alternate (listed in Finder's Open With, never
+       the default); a zip may hold a disk. No UTI is invented for any of
+       them: Launch Services matches by extension. -->
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>Fairchild Channel F cartridge image</string>
+      <string>OS-65D disk image</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
       <string>Owner</string>
       <key>CFBundleTypeExtensions</key>
       <array>
-        <string>osi</string>
+        <string>65d</string>
+        <string>os5</string>
       </array>
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>Raw cartridge image</string>
+      <string>Challenger 1P cassette file</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>
       <string>Alternate</string>
       <key>CFBundleTypeExtensions</key>
       <array>
-        <string>bin</string>
+        <string>bas</string>
+        <string>lod</string>
       </array>
     </dict>
     <dict>
       <key>CFBundleTypeName</key>
-      <string>Zipped Channel F cartridge</string>
+      <string>Zipped disk image</string>
       <key>CFBundleTypeRole</key>
       <string>Viewer</string>
       <key>LSHandlerRank</key>

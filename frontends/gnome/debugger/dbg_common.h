@@ -1,7 +1,7 @@
 /*
  * What the debugger window's files share: the small widget helpers, and the
- * entry points of the parts that live in their own files (the scratchpad grid
- * of the Memory tab, Video, the I/O half of Cart & I/O, Sound, Cart).
+ * entry points of the parts that live in their own files (Video, Card & I/O,
+ * Sound).
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -69,33 +69,19 @@ void dbg_draw_centred(cairo_t *cr, GtkWidget *w, const char *text, double x, dou
  * machine running. Call them only while the part is on screen. */
 typedef void (*DbgChanged)(gpointer user_data);
 
-/* The scratchpad grid and the BIOS K stack (Memory tab, SCRATCH space). */
-typedef struct DbgScratch DbgScratch;
-DbgScratch *dbg_scratch_new(osisession *session, osidebug *dbg, DbgChanged changed, gpointer ud,
-                            GtkWidget **root);
-void dbg_scratch_refresh(DbgScratch *c, gboolean live);
-void dbg_scratch_select(DbgScratch *c, int reg);
-void dbg_scratch_free(DbgScratch *c);
-
 /* The Video tab over osividtab.h: a page that owns its controller and frees
  * it when destroyed. The first refresh after the page is mapped, or force,
  * redraws everything. */
 GtkWidget *dbg_video_new(osidebug *dbg);
 void dbg_video_refresh(GtkWidget *page, gboolean force);
 
-/* The controllers, ports and 2102 (Cart & I/O) and the beeper (Sound). */
-typedef struct DbgIo DbgIo;
-DbgIo *dbg_io_new(osisession *session, osidebug *dbg, GtkWidget **io_root, GtkWidget **sound_root);
-void dbg_io_refresh(DbgIo *io, gboolean live);
-void dbg_sound_refresh(DbgIo *io, gboolean live);
-void dbg_io_free(DbgIo *io);
-
-/* The cartridge, its memory map, the mailbox page and its events. */
-typedef struct DbgCart DbgCart;
-/* The state and memory map text, and the mailbox page over the events. */
-DbgCart *dbg_cart_new(osisession *session, osidebug *dbg, GtkWidget **state_root,
-                      GtkWidget **mailbox_root);
-void dbg_cart_refresh(DbgCart *c, gboolean live);
-void dbg_cart_free(DbgCart *c);
+/* The FujiNet card, the keyboard, $D800 and the cassette ACIA with the I/O
+ * event log (Card & I/O), and the DAC and tone (Sound). */
+typedef struct DbgCard DbgCard;
+DbgCard *dbg_card_new(osisession *session, osidebug *dbg, GtkWidget **card_root,
+                      GtkWidget **sound_root);
+void dbg_card_refresh(DbgCard *c, gboolean live);
+void dbg_sound_refresh(DbgCard *c, gboolean live);
+void dbg_card_free(DbgCard *c);
 
 G_END_DECLS
