@@ -59,7 +59,7 @@ static void emit(fujitrace *t, int to_host)
     const size_t n = t->acclen[to_host];
     const uint32_t sum = hash(f, n);
     const int a = back(t, 1), b = back(t, 2), c = back(t, 3);
-    const char *dir = to_host ? "FujiNet \xe2\x86\x92 Channel F" : "Channel F \xe2\x86\x92 FujiNet";
+    const char *dir = to_host ? "FujiNet \xe2\x86\x92 C1P" : "C1P \xe2\x86\x92 FujiNet";
     osidebug_fuji_packet p;
 
     memset(&p, 0, sizeof p);

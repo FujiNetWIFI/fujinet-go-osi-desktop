@@ -76,7 +76,11 @@ static uint8_t mem_read(osi_machine_t *m, uint16_t a, bool peek)
         return m->has630 ? (uint8_t)((m->open_bus & 0xF0) | (m->cram[a - OSI_CRAM_BASE] & 0x0F))
                          : m->open_bus;
     if (a == OSI_KBD_ADDR)
+    {
+        if (!peek)
+            m->kbd_reads++;
         return keyboard_read(m);
+    }
     if (a == OSI_ACIA_ADDR || a == OSI_ACIA_ADDR + 1)
         return osi_acia_read(m, a & 1, peek);
     return m->open_bus;

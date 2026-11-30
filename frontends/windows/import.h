@@ -1,5 +1,6 @@
 /*
- * File and folder choosers for cartridges and the BIOS -- see import.c.
+ * File choosers: disk images for the SD host, cassette files, and Open SD
+ * Folder -- see import.c.
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -10,24 +11,24 @@
 
 #include "osisession.h"
 
-/* One cartridge (.bin .osi, or a .zip of one) for Open Cartridge; 1 if one was chosen. */
-int osi_pick_cart(HWND owner, const char *title, char *path, DWORD pathsz);
+/* Asks for disk images (.65d .os5 .zip, several) and copies them onto
+ * FujiNet's SD host, then says so in one message box. Returns how many were
+ * copied, or -1 when the chooser was cancelled. The chooser and the boxes
+ * have a Help button, which sends the owner the registered message
+ * osi_import_help_msg(). */
+int osi_import_disks(HWND owner, osisession *session);
 
-/* Asks for BIOS files (several, zips included) or a folder, imports each,
- * and says in one message box what came of it. Returns how many ROM items
- * were imported (0: nothing recognised), or -1 when the chooser was
- * cancelled. */
-int osi_import_bios(HWND owner, osisession *session, int folder);
+/* Imports dropped or named files (osisession_import_media: a disk to SD, a
+ * cassette file to the tape, anything else to the SD folder). Failures get
+ * one message box for the lot; what went where is written to note, for the
+ * caller's toast. Returns how many went in. */
+int osi_import_dropped(HWND owner, osisession *session, const char *const *paths, int n, char *note,
+                       int notesz);
 
-/* Imports dropped or named files and folders the same way, one message box
- * for the lot. Returns how many ROM items came in. */
-int osi_import_roms(HWND owner, osisession *session, const char *const *paths, int n);
-
-/* Asks for cartridge images (several) and copies them onto FujiNet's SD
- * host, then says so in one message box. Returns how many were copied, or
- * -1 when the chooser was cancelled. The chooser and the boxes have a Help
- * button, which sends the owner the registered message osi_import_help_msg(). */
-int osi_import_carts(HWND owner, osisession *session);
+/* A cassette file (.bas .lod .txt) to play; 1 if one was chosen. */
+int osi_pick_tape(HWND owner, char *path, DWORD pathsz);
+/* Where to save the recording; 1 if a name was chosen. */
+int osi_pick_tape_save(HWND owner, char *path, DWORD pathsz);
 
 /* The message the Help button of those windows sends their owner. */
 UINT osi_import_help_msg(void);

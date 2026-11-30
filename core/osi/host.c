@@ -55,12 +55,18 @@ static uint8_t s_matrix_seen[8];          /* what the machine saw last frame */
 
 /* the typing queue: taps the machine thread plays frame by frame */
 #define TAP_QUEUE 8192
-#define TAP_HOLD  3                       /* frames a tap is held down */
+#define TAP_HOLD  3                       /* frames a tap is held down at least */
+#define TAP_HOLD_MAX 60                   /* ... and at most, waiting to be read */
+#define TAP_READS 2                       /* reads of $DF00 that count as seen */
+#define TAP_WAIT_MAX 600                  /* frames a tap waits for the program */
 static osi_tap_t s_taps[TAP_QUEUE];
 static unsigned s_tap_head, s_tap_tail;   /* under s_in_lock */
 static int s_tap_phase;                   /* machine thread: frames left down (>0) or up (<0) */
 static osi_tap_t s_tap_now;
 static bool s_tap_down;
+static int s_tap_held;                   /* frames the tap has been down */
+static int s_tap_idle;                   /* frames waited for the program */
+static uint32_t s_tap_reads;             /* kbd_reads when the wait or hold began */
 
 /* power-on: answer D/C/W/M? with D */
 static bool s_boot_pending;
@@ -302,23 +308,41 @@ static void inputs_take(osi_machine_t *m)
 
     pthread_mutex_lock(&s_in_lock);
     memcpy(m->keys_live, s_keys, 8);
-    /* the typing queue: hold a tap TAP_HOLD frames, then release it for its gap */
+    /* The typing queue. A tap starts only once the program reads the keyboard
+     * (a busy program -- BASIC testing its memory, running a line -- would
+     * miss it, as it misses a finger), is held at least TAP_HOLD frames and
+     * until the program has read it, then released for its gap. */
     if (s_tap_phase > 0)
     {
-        if (--s_tap_phase == 0)
+        s_tap_held++;
+        bool seen = m->kbd_reads - s_tap_reads >= TAP_READS;
+        if (s_tap_held >= TAP_HOLD && (seen || s_tap_held >= TAP_HOLD_MAX))
         {
             s_tap_down = false;
             s_tap_phase = -(int)(s_tap_now.gap ? s_tap_now.gap : TAP_HOLD);
         }
     }
     else if (s_tap_phase < 0)
-        s_tap_phase++;
+    {
+        if (++s_tap_phase == 0)
+        {
+            s_tap_reads = m->kbd_reads;
+            s_tap_idle = 0;
+        }
+    }
     if (s_tap_phase == 0 && s_tap_head != s_tap_tail)
     {
-        s_tap_now = s_taps[s_tap_head];
-        s_tap_head = (s_tap_head + 1) % TAP_QUEUE;
-        s_tap_down = true;
-        s_tap_phase = TAP_HOLD;
+        /* wait for the program to look at the keyboard (or give up waiting) */
+        if (m->kbd_reads != s_tap_reads || ++s_tap_idle >= TAP_WAIT_MAX)
+        {
+            s_tap_now = s_taps[s_tap_head];
+            s_tap_head = (s_tap_head + 1) % TAP_QUEUE;
+            s_tap_down = true;
+            s_tap_phase = 1;
+            s_tap_held = 0;
+            s_tap_reads = m->kbd_reads;
+            s_tap_idle = 0;
+        }
     }
     if (s_tap_down)
     {

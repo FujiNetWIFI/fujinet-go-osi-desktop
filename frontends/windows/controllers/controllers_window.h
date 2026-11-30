@@ -1,8 +1,8 @@
 /*
- * The Win32 Controllers window (F9): the Channel F console drawn as a player
- * sees it -- its button panel and both hand controllers as two views of the
- * knob -- the gamepads with their assignments, and Map mode, in a fixed-size
- * floating tool window. Hidden at start.
+ * The Win32 Controllers window (F9): the Challenger 1P's keyboard and both
+ * joysticks drawn from the session's layout, the gamepads with their
+ * assignments, and Map mode, in a fixed-size floating tool window. Hidden at
+ * start.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later

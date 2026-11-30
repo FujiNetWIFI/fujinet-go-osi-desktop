@@ -1,5 +1,5 @@
 /*
- * fujitrace -- the debugger's FujiNet trace: the cartridge's socket bytes,
+ * fujitrace -- the debugger's FujiNet trace: the card's socket bytes,
  * both ways, SLIP-decoded into FujiBus packets in a ring. Pure: it takes
  * bytes and keeps packets, so it is testable without a machine or a network
  * (core/tests/fujitrace_test.c). Not thread-safe; the engine locks it.

@@ -23,7 +23,7 @@ static QShader loadShader(const char *path)
 
 DisplayWidget::DisplayWidget(osisession *session, QWidget *parent)
     : QRhiWidget(parent), m_session(session), m_feed(new FrameFeed(session, this)),
-      m_scratch(OSISESSION_FB_WIDTH, OSISESSION_FB_HEIGHT, QImage::Format_RGB32)
+      m_scratch(OSISESSION_FB_MAX_WIDTH, OSISESSION_FB_MAX_HEIGHT, QImage::Format_RGB32)
 {
     m_scratch.fill(0);
     /* a quarter of the default 4:3 picture */
@@ -89,6 +89,18 @@ void DisplayWidget::onFrame()
 {
     /* straight into the scratch image: one copy, and no alpha pass -- the
      * shader ignores the X byte */
+    int fw = 0, fh = 0;
+    osisession_frame_size(m_session, &fw, &fh);
+    if (fw <= 0 || fh <= 0) return;
+    if (fw != m_frameW || fh != m_frameH) {
+        /* a restart may change the area: a new texture, a new picture */
+        m_frameW = fw;
+        m_frameH = fh;
+        m_scratch = QImage(fw, fh, QImage::Format_RGB32);
+        m_scratch.fill(0);
+        m_serial = 0;
+        m_dirty = true;
+    }
     if (!osisession_copy_frame(m_session, reinterpret_cast<uint32_t *>(m_scratch.bits()),
                                    &m_serial))
         return;
@@ -128,8 +140,7 @@ void DisplayWidget::initialize(QRhiCommandBuffer *)
                                      QRhiSampler::ClampToEdge));
     m_linear->create();
     if (!m_tex) {
-        m_tex.reset(m_rhi->newTexture(QRhiTexture::BGRA8,
-                                      QSize(OSISESSION_FB_WIDTH, OSISESSION_FB_HEIGHT)));
+        m_tex.reset(m_rhi->newTexture(QRhiTexture::BGRA8, QSize(m_frameW, m_frameH)));
         m_tex->create();
         /* a new texture is empty and a still picture publishes no further
          * frame: upload what the scratch image holds on the next render */
@@ -167,6 +178,12 @@ void DisplayWidget::render(QRhiCommandBuffer *cb)
     QRhiResourceUpdateBatch *u = m_rhi->nextResourceUpdateBatch();
 
     bool rebind = false;
+    if (m_tex && m_tex->pixelSize() != QSize(m_frameW, m_frameH)) {
+        m_tex.reset(m_rhi->newTexture(QRhiTexture::BGRA8, QSize(m_frameW, m_frameH)));
+        m_tex->create();
+        m_dirty = true;
+        rebind = true;
+    }
     if (m_smooth != m_smoothApplied) {
         m_smoothApplied = m_smooth;
         rebind = true;
@@ -183,10 +200,10 @@ void DisplayWidget::render(QRhiCommandBuffer *cb)
 
     if (m_dirty) {
         QRhiTextureSubresourceUploadDescription sub;
-        const qsizetype bytes = (qsizetype)OSISESSION_FB_WIDTH * OSISESSION_FB_HEIGHT * 4;
+        const qsizetype bytes = (qsizetype)m_frameW * m_frameH * 4;
         sub.setData(QByteArray::fromRawData(reinterpret_cast<const char *>(m_scratch.constBits()), bytes));
-        sub.setDataStride(OSISESSION_FB_WIDTH * 4);
-        sub.setSourceSize(QSize(OSISESSION_FB_WIDTH, OSISESSION_FB_HEIGHT));
+        sub.setDataStride(m_frameW * 4);
+        sub.setSourceSize(QSize(m_frameW, m_frameH));
         u->uploadTexture(m_tex.get(), QRhiTextureUploadDescription({ QRhiTextureUploadEntry(0, 0, sub) }));
         m_dirty = false;
     }

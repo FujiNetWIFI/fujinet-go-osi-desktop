@@ -11,7 +11,6 @@
 #include <string.h>
 
 #include "symbols.h"
-#include "fuji_mailbox.h"
 
 void symtab_init(symtab *t)
 {
@@ -97,6 +96,11 @@ static void ensure_sorted(symtab *t)
     }
 }
 
+void symtab_sort(symtab *tab)
+{
+    ensure_sorted(tab);
+}
+
 /* First index with v[i].addr >= addr. */
 static int lower_bound(symtab *t, uint16_t addr)
 {
@@ -118,8 +122,6 @@ static const sym_entry *best_at(symtab *t, int i, uint16_t addr, int bank)
     for (; i < t->n && t->v[i].addr == addr; i++)
     {
         const sym_entry *e = &t->v[i];
-        if (e->bank == SYM_BANK_PORT)
-            continue;
         if (e->bank == SYM_BANK_ANY)
         {
             if (!any)
@@ -181,14 +183,6 @@ int symtab_find(symtab *t, const char *name)
     return -1;
 }
 
-const char *symtab_port_name(symtab *t, unsigned port)
-{
-    for (int i = 0; i < t->n; i++)
-        if (t->v[i].bank == SYM_BANK_PORT && t->v[i].addr == port)
-            return t->v[i].name;
-    return NULL;
-}
-
 const char *symtab_name_at(symtab *t, int i)
 {
     return (i >= 0 && i < t->n) ? t->v[i].name : NULL;
@@ -217,7 +211,7 @@ static int is_ident(const char *s)
     return 1;
 }
 
-/* The F8 addresses 64K: a larger value is a constant, not an address. */
+/* The 6502 addresses 64K: a larger value is a constant, not an address. */
 static void add_value(symtab *t, unsigned long long v, const char *name, int *count)
 {
     if (v > 0xFFFFull)
@@ -230,7 +224,7 @@ int symtab_load(symtab *t, const char *path, char *msg, int msgsz)
 {
     FILE *f = fopen(path, "r");
     char line[1024];
-    int count = 0, wla_section = 0, as_section = 0, as_listing = 0, lines = 0;
+    int count = 0, wla_section = 0, as_section = 0, as_listing = 0, lines = 0, ld_exports = 0;
 
     if (!f)
     {
@@ -250,6 +244,67 @@ int symtab_load(symtab *t, const char *path, char *msg, int msgsz)
         lines++;
         if (!*s || *s == ';' || *s == '#')
             continue;
+
+        /* ld65 -Ln (VICE): "al C:1234 .name", or "al 002000 .name" */
+        if (s[0] == 'a' && s[1] == 'l' && isspace((unsigned char)s[2]))
+        {
+            char adr[32];
+            if (sscanf(s + 2, " %31s %255s", adr, name) == 2)
+            {
+                const char *num = strchr(adr, ':') ? strchr(adr, ':') + 1 : adr;
+                const char *symname = name[0] == '.' ? name + 1 : name;
+                char *end;
+                v = strtoull(num, &end, 16);
+                if (*end == '\0' && end != num && is_ident(symname))
+                    add_value(t, v, symname, &count);
+            }
+            continue;
+        }
+
+        /* ld65 -m map: "Exports list by name:" then rows of NAME ADDR FLAGS,
+         * two to a line, up to the next section's heading */
+        if (strncmp(s, "Exports list by name:", 21) == 0)
+        {
+            ld_exports = 1;
+            continue;
+        }
+        if (ld_exports)
+        {
+            char tok[3][256];
+            char *cur = s;
+            int pos = 0;
+            if (strncmp(s, "Imports list", 12) == 0 || strstr(s, " list by ") != NULL)
+            {
+                ld_exports = 0;
+                continue;
+            }
+            if (s[0] == '-')
+                continue;
+            while (*cur)
+            {
+                char *end = cur;
+                size_t len;
+                while (*end && !isspace((unsigned char)*end))
+                    end++;
+                len = (size_t)(end - cur);
+                if (len >= sizeof tok[0])
+                    len = sizeof tok[0] - 1;
+                memcpy(tok[pos], cur, len);
+                tok[pos][len] = '\0';
+                cur = end;
+                while (*cur && isspace((unsigned char)*cur))
+                    cur++;
+                if (++pos == 3)
+                {
+                    char *stop;
+                    v = strtoull(tok[1], &stop, 16);
+                    if (*stop == '\0' && stop != tok[1] && is_ident(tok[0]))
+                        add_value(t, v, tok[0], &count);
+                    pos = 0;
+                }
+            }
+            continue;
+        }
 
         /* Macroassembler AS -g MAP: "Symbols in Segment CODE", then
          * "name  Int  HEX ..." rows (other segments are values, not places) */
@@ -388,35 +443,4 @@ int symtab_load(symtab *t, const char *path, char *msg, int msgsz)
     }
     (void)lines;
     return count;
-}
-
-/* ---- the mailbox ranges ---- */
-
-const char *osi_mailbox_name(uint16_t addr)
-{
-    static char buf[32];
-
-    if (addr < FN_ARENA_BASE + FN_RAM_TOP)
-        return NULL;
-    if (addr >= FN_ARENA_BASE + FN_R_DATA && addr < FN_ARENA_BASE + FN_R_DATA + FN_R_SLICE_LEN)
-        snprintf(buf, sizeof buf, "REPLY+%04X", addr - (FN_ARENA_BASE + FN_R_DATA));
-    else if (addr >= FN_ARENA_BASE + FN_R_BASE && addr < FN_ARENA_BASE + FN_H_REGSEL)
-        snprintf(buf, sizeof buf, "STATUS_PAGE+%02X", addr - (FN_ARENA_BASE + FN_R_BASE));
-    else if (addr >= FN_ARENA_BASE + FN_H_REGSEL && addr < FN_ARENA_BASE + FN_H_REGSEL + FN_HOT_BANK)
-        snprintf(buf, sizeof buf, "REGSEL+%02X", addr - (FN_ARENA_BASE + FN_H_REGSEL));
-    else if (addr >= FN_ARENA_BASE + FN_H_REGSEL + FN_HOT_BANK &&
-             addr <= FN_ARENA_BASE + FN_H_REGSEL + FN_HOT_BANK_LAST)
-        snprintf(buf, sizeof buf, "APPBANK_SEL+%02X",
-                 addr - (FN_ARENA_BASE + FN_H_REGSEL + FN_HOT_BANK));
-    else if (addr == FN_ARENA_BASE + FN_H_REGSEL + FN_HOT_SWAP)
-        return "SWAP";
-    else if (addr >= FN_ARENA_BASE + FN_H_REGSEL && addr < FN_ARENA_BASE + FN_H_REGSEL + 0x100)
-        snprintf(buf, sizeof buf, "REGSEL+%02X", addr - (FN_ARENA_BASE + FN_H_REGSEL));
-    else if (addr >= FN_ARENA_BASE + FN_H_REGDATA && addr < FN_ARENA_BASE + FN_H_REGDATA + 0x100)
-        snprintf(buf, sizeof buf, "REGDATA+%02X", addr - (FN_ARENA_BASE + FN_H_REGDATA));
-    else if (addr >= FN_ARENA_BASE + FN_H_DATA)
-        snprintf(buf, sizeof buf, "TXDATA+%02X", addr - (FN_ARENA_BASE + FN_H_DATA));
-    else
-        return NULL;
-    return buf;
 }

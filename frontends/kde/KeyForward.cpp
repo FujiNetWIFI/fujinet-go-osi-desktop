@@ -52,3 +52,20 @@ uint32_t osiKeysymFromQt(const QKeyEvent *e)
         return (uint32_t)k;
     return 0;
 }
+
+bool osiForwardKey(osisession *session, const QKeyEvent *e, uint32_t keysym, bool down)
+{
+    unsigned mods = 0;
+    const Qt::KeyboardModifiers qm = e->modifiers();
+    if (qm & Qt::ShiftModifier) mods |= OSI_MOD_SHIFT;
+    if (qm & Qt::ControlModifier) mods |= OSI_MOD_CTRL;
+    if (qm & Qt::AltModifier) mods |= OSI_MOD_ALT;
+    if (qm & Qt::MetaModifier) mods |= OSI_MOD_META;
+    uint32_t uni = 0;
+    const QString text = e->text();
+    if (!text.isEmpty()) {
+        const char32_t ch = text.toUcs4().value(0);
+        if (ch >= 0x20 && ch != 0x7f) uni = ch;
+    }
+    return osisession_key_event(session, keysym, uni, down ? 1 : 0, mods, e->isAutoRepeat() ? 1 : 0) != 0;
+}

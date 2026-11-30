@@ -44,8 +44,8 @@
 #include <string.h>
 
 #define DISPLAY_CLASS "OsiDisplay"
-#define FB_W OSISESSION_FB_WIDTH
-#define FB_H OSISESSION_FB_HEIGHT
+#define FB_W OSISESSION_FB_MAX_WIDTH      /* the texture: the largest frame */
+#define FB_H OSISESSION_FB_MAX_HEIGHT
 
 static const char k_hlsl[] =
     "cbuffer C : register(b0) {\n"
@@ -90,6 +90,8 @@ static volatile LONG g_smooth;
 static volatile LONG g_asp_num = 4, g_asp_den = 3;   /* the picture's shape on screen */
 static display_mode g_mode;
 static int g_warp;
+/* The frame the session makes now (it changes only across a restart). */
+static volatile LONG g_fw = 384, g_fh = 192;
 
 /* ---- Direct3D 11 state (the render thread's alone) ---- */
 static ID3D11Device *g_dev;
@@ -109,12 +111,11 @@ static int g_bb_w, g_bb_h;
 /* ---- GDI fallback ---- */
 static uint32_t g_gdi_fb[FB_W * FB_H];
 static int g_gdi_have;
+static int g_gdi_w, g_gdi_h;
 static CRITICAL_SECTION g_gdi_lock;
 
 /* The picture inside a client of w x h, centred, in the shape the session
- * gives for the machine: the television's 4:3, or square pixels (NTSC
- * 204:232, PAL 204:290). The frame is the console's visible area, VRAM
- * columns 4-105 and rows 4-61 at 2 x 4 pixels a cell. */
+ * gives for the display area: the television's 4:3, or square dots. */
 static RECT picture_rect(int w, int h)
 {
     RECT r;
@@ -357,13 +358,13 @@ static int d3d_resize(void)
     return make_target();
 }
 
-static void d3d_upload(const uint32_t *fb)
+static void d3d_upload(const uint32_t *fb, int fw, int fh)
 {
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
         return;
-    for (int y = 0; y < FB_H; y++)
-        memcpy((uint8_t *)m.pData + (size_t)y * m.RowPitch, fb + (size_t)y * FB_W, FB_W * 4);
+    for (int y = 0; y < fh; y++)
+        memcpy((uint8_t *)m.pData + (size_t)y * m.RowPitch, fb + (size_t)y * fw, (size_t)fw * 4);
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_tex, 0);
 }
 
@@ -385,8 +386,8 @@ static HRESULT d3d_draw(void)
         vp.MaxDepth = 1;
         if (SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
             float *c = m.pData;
-            c[0] = FB_W;
-            c[1] = FB_H;
+            c[0] = (float)g_fw;
+            c[1] = (float)g_fh;
             c[2] = vp.Width;
             c[3] = vp.Height;
             c[4] = FB_W;
@@ -423,6 +424,16 @@ static void report(unsigned *presents, unsigned *frames, DWORD *since)
 
 static void gdi_loop(void);
 
+static void osi_poll_frame_size(void)
+{
+    int w = 0, h = 0;
+    osisession_frame_size(g_session, &w, &h);
+    if (w > 0 && h > 0 && w <= FB_W && h <= FB_H) {
+        InterlockedExchange(&g_fw, w);
+        InterlockedExchange(&g_fh, h);
+    }
+}
+
 static DWORD WINAPI render_thread(LPVOID arg)
 {
     static uint32_t fb[FB_W * FB_H];
@@ -446,8 +457,10 @@ static DWORD WINAPI render_thread(LPVOID arg)
         tick();
         if (d3d_resize() != 0)
             goto lost;
+        osi_poll_frame_size();
         if (osisession_copy_frame(g_session, fb, &serial)) {
-            d3d_upload(fb);
+            osi_poll_frame_size();
+            d3d_upload(fb, g_fw, g_fh);
             have = 1;
             frames++;
         }
@@ -510,9 +523,13 @@ static void gdi_loop(void)
         }
         last = now;
         tick();
+        osi_poll_frame_size();
         if (osisession_copy_frame(g_session, fb, &serial)) {
+            osi_poll_frame_size();
             EnterCriticalSection(&g_gdi_lock);
-            memcpy(g_gdi_fb, fb, sizeof g_gdi_fb);
+            g_gdi_w = (int)g_fw;
+            g_gdi_h = (int)g_fh;
+            memcpy(g_gdi_fb, fb, (size_t)g_gdi_w * (size_t)g_gdi_h * 4);
             g_gdi_have = 1;
             LeaveCriticalSection(&g_gdi_lock);
             if (IsWindowVisible(g_hwnd)) {
@@ -560,14 +577,14 @@ static void gdi_paint(HDC dc)
 
     memset(&bmi, 0, sizeof bmi);
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = FB_W;
-    bmi.bmiHeader.biHeight = -FB_H;     /* top-down */
+    bmi.bmiHeader.biWidth = g_gdi_w;
+    bmi.bmiHeader.biHeight = -g_gdi_h;     /* top-down */
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
     SetStretchBltMode(dc, g_smooth ? HALFTONE : COLORONCOLOR);
     StretchDIBits(dc, pic.left, pic.top, pic.right - pic.left, pic.bottom - pic.top,
-                  0, 0, FB_W, FB_H, g_gdi_fb, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                  0, 0, g_gdi_w, g_gdi_h, g_gdi_fb, &bmi, DIB_RGB_COLORS, SRCCOPY);
     LeaveCriticalSection(&g_gdi_lock);
 }
 
@@ -618,7 +635,7 @@ void osi_display_set_active(int active)
 void osi_display_set_options(int tv, int smooth)
 {
     int num = 4, den = 3;
-    osisession_display_aspect(osisession_get_int(g_session, "machine", 0), tv == 0, &num, &den);
+    osisession_display_aspect(osisession_get_int(g_session, "display_area", 0), tv == 0, &num, &den);
     InterlockedExchange(&g_asp_num, num);
     InterlockedExchange(&g_asp_den, den);
     InterlockedExchange(&g_smooth, smooth != 0);

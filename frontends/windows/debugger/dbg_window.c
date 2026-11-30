@@ -1,16 +1,17 @@
 /*
- * Debugger window (Win32) over the F8 / Channel F video debugger engine, via
- * core/include/osidebug.h. Mirrors the GNOME, Qt and Studio II debuggers tab
- * for tab -- Console, Disassembly, Memory, Breakpoints, Watches, Cart & I/O,
+ * Debugger window (Win32) over the 6502 / Challenger 1P debugger engine, via
+ * core/include/osidebug.h. Mirrors the GNOME, Qt and macOS debuggers tab for
+ * tab -- Console, Disassembly, Memory, Breakpoints, Watches, Card & I/O,
  * Trace, History, Video, Sound, Symbols, FujiNet -- built from plain common
- * controls, with the disassembly, the memory dump, the scratchpad grid and the
- * video pictures drawn by hand. The registers and flags sit in a strip under
- * the tabs, on every tab.
+ * controls, with the disassembly, the memory dump, the keyboard matrix and
+ * the video pictures drawn by hand. The registers and flags sit in a strip
+ * under the tabs, on every tab.
  *
  * Each tab's controls are children of a container window of their own, so
- * Pop Out can SetParent a tab into a window titled "Channel F Debugger - <Tab>"
- * (Dock, or closing that window, puts it back in its place; one tab always
- * stays).
+ * Pop Out can SetParent a tab into a window titled "FujiNet Go OSI Debugger
+ * - <Tab>" (Dock, or closing that window, puts it back in its place; one tab
+ * always stays). The tab control is created first and pushed to the bottom
+ * of the z-order (with WS_CLIPSIBLINGS) so its body never paints over a page.
  *
  * The engine only engages while this window is showing: showing it attaches
  * (which stops the machine, as on every sibling) and hiding it (the close
@@ -31,30 +32,27 @@
  * their newest line. After a step the window waits a few milliseconds for
  * the stop to settle so the status does not flash "Running".
  *
- * Memory has the five address spaces (PROG, SCRATCH, VRAM, CART, IO); Go To,
- * Find, Poke, the highlights and Show in Memory apply to the space selected.
- * With SCRATCH selected the 8 x 8 octal scratchpad grid (the ISAR cell
- * outlined, changed cells in the accent, the BIOS K stack shaded; click a
- * cell to poke it) and the K-stack list sit above the dump.
+ * Memory has the four address spaces (CPU, VRAM, COLOR, CARD); Go To, Find,
+ * Poke, the highlights and Show in Memory apply to the space selected, and
+ * the CPU rows are labelled by the live memory map.
  *
- * The Video tab (dbg_video.c, over core/include/osividtab.h: a picture in
- * five views, an inspector, ports, colours, lines, writes and timing) and the
- * FujiNet tab (every FujiBus packet on the BoIP link, both ways) carry over.
- * Address fields take a label, else bare hex, else the engine's grammar ($ or
- * 0x, registers, arithmetic); the register and byte boxes show hex without a
- * prefix and read it back the same way (the ISAR in octal). Only the console
- * reads bare digits as decimal.
+ * The Video tab (dbg_video.c, over core/include/osividtab.h: a picture in six
+ * views, an inspector, registers, colours, rows, writes and timing) and the
+ * FujiNet tab (every FujiBus packet on the card's link, both ways) are the
+ * shared ones. Address fields take a label, else bare hex, else the engine's
+ * grammar ($ or 0x, registers, arithmetic); the register and byte boxes show
+ * hex without a prefix and read it back the same way. Only the console reads
+ * bare digits as decimal.
  *
  * OSI_DEBUGGER_TAB (a tab number, or the start of a tab's name or label, in
- * any case; the old prompt cpu ram io sound still work) picks the tab the
- * window opens on: 0 Console, 1 Disassembly, 2 Memory, 3 Breakpoints,
- * 4 Watches, 5 Cart & I/O, 6 Trace, 7 History, 8 Video, 9 Sound, 10 Symbols,
- * 11 FujiNet. For captures: OSI_WATCH (a comma-separated list of watches to
- * add, each optionally prefixed prog: scratch: vram: cart: io:),
- * OSI_WATCH_BREAK (a watch added and a break-on-change armed over it),
- * OSI_MEM_GOTO (the Memory tab's Go to), OSI_MEM_SPACE (the Memory space),
- * OSI_HISTORY=1 (recording on) and OSI_POPOUT (a tab to pop out, named like
- * OSI_DEBUGGER_TAB). The Video tab reads OSI_DEBUGGER_VIDEO_*.
+ * any case) picks the tab the window opens on: 0 Console, 1 Disassembly,
+ * 2 Memory, 3 Breakpoints, 4 Watches, 5 Card & I/O, 6 Trace, 7 History,
+ * 8 Video, 9 Sound, 10 Symbols, 11 FujiNet. For captures: OSI_WATCH (a
+ * comma-separated list of watches to add, each optionally prefixed cpu:
+ * vram: color: card:), OSI_WATCH_BREAK (a watch added and a break-on-change
+ * armed over it), OSI_MEM_GOTO (the Memory tab's Go to), OSI_MEM_SPACE (the
+ * Memory space), OSI_HISTORY=1 (recording on) and OSI_POPOUT (a tab to pop
+ * out, named like OSI_DEBUGGER_TAB). The Video tab reads OSI_DEBUGGER_VIDEO_*.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -80,7 +78,7 @@
 #include "resource.h"
 #include "../help/help_window.h"
 
-/* The Channel F tan (OSISESSION_ACCENT_RGB) is pale: dark ink on tan fills, the dark accent for outlines. */
+/* The C1P putty (OSISESSION_ACCENT_RGB) is pale: dark ink on tan fills, the dark accent for outlines. */
 #define OSI_ACCENT_COLORREF RGB((OSISESSION_ACCENT_RGB >> 16) & 255, (OSISESSION_ACCENT_RGB >> 8) & 255, OSISESSION_ACCENT_RGB & 255)
 #define OSI_ACCENT_TEXT RGB(0x14, 0x14, 0x14)
 #define OSI_ACCENT_DARK_COLORREF RGB((OSISESSION_ACCENT_DARK_RGB >> 16) & 255, (OSISESSION_ACCENT_DARK_RGB >> 8) & 255, OSISESSION_ACCENT_DARK_RGB & 255)
@@ -95,7 +93,7 @@ static HBRUSH osi_accent_brush(void)
 static HBRUSH osi_accent_hot_brush(void)
 {
     static HBRUSH brush;
-    if (!brush) brush = CreateSolidBrush(RGB(0xF2 + (255 - 0xF2) / 3, 0xC3 + (255 - 0xC3) / 3, 0x00 + (255 - 0x00) / 3));
+    if (!brush) brush = CreateSolidBrush(RGB(0xCD + (255 - 0xCD) / 3, 0xC5 + (255 - 0xC5) / 3, 0xBA + (255 - 0xBA) / 3));
     return brush;
 }
 
@@ -134,10 +132,10 @@ static LRESULT osi_accent_customdraw(const NMCUSTOMDRAW *cd, int on)
 }
 
 #define DISASM_MAX 96        /* rows fetched at most; the view shows what fits */
-#define MEM_BYTES 0x20000    /* the biggest space (CART), 16 bytes a row */
+#define MEM_BYTES 0x10000    /* the biggest space (CPU), 16 bytes a row */
 #define MEM_MAX_LINES (MEM_BYTES / 16 + 1)
-#define EVENTS_MAX 400       /* sound, I/O and cartridge events listed */
-#define NSPACES 5            /* PROG SCRATCH VRAM CART IO */
+#define EVENTS_MAX 400       /* sound and I/O events listed */
+#define NSPACES 4            /* CPU VRAM COLOR CARD */
 #define MAX_BPS 128
 #define HISTORY_MAX 64
 #define TRACE_MAX 512        /* FujiNet packets shown */
@@ -177,21 +175,21 @@ static LRESULT osi_accent_customdraw(const NMCUSTOMDRAW *cd, int on)
 #define PAGE_CLASS "OsiDbgPage"
 #define POP_CLASS "OsiDbgPop"
 
-enum { TAB_CONSOLE, TAB_DISASM, TAB_MEMORY, TAB_BREAKS, TAB_WATCHES, TAB_CART, TAB_TRACE, TAB_HISTORY,
+enum { TAB_CONSOLE, TAB_DISASM, TAB_MEMORY, TAB_BREAKS, TAB_WATCHES, TAB_CARD, TAB_TRACE, TAB_HISTORY,
        TAB_VIDEO, TAB_SOUND, TAB_SYMBOLS, TAB_FUJINET, TAB_COUNT };
 
 /* The tabs, in order: the names OSI_DEBUGGER_TAB takes, and their labels
  * (which it takes too). */
 static const struct { const char *name, *label; } k_tabs[TAB_COUNT] = {
     { "console", "Console" }, { "disassembly", "Disassembly" }, { "memory", "Memory" },
-    { "breakpoints", "Breakpoints" }, { "watches", "Watches" }, { "cart", "Cart & I/O" },
+    { "breakpoints", "Breakpoints" }, { "watches", "Watches" }, { "card", "Card & I/O" },
     { "trace", "Trace" }, { "history", "History" }, { "video", "Video" }, { "sound", "Sound" },
     { "symbols", "Symbols" }, { "fujinet", "FujiNet" },
 };
 
-#define NREGS 7             /* A W ISAR PC0 PC1 DC0 DC1 */
-#define NCHECKS 5           /* S C Z O ICB */
-#define NSAVE 8
+#define NREGS 6             /* A X Y S P PC */
+#define NCHECKS 7           /* N V B D I Z C */
+#define NSAVE 9
 
 enum {
     IDC_RUN = 1000, IDC_STEP, IDC_OVER, IDC_OUT, IDC_RUN_TO, IDC_FRAME, IDC_SYMBOLS, IDC_SAVE,
@@ -205,9 +203,9 @@ enum {
     IDC_BP_LIST, IDC_BP_REMOVE, IDC_BP_CLEAR, IDC_BP_TYPE, IDC_BP_START, IDC_BP_END, IDC_BP_COND,
     IDC_BP_ADD, IDC_BP_CLEAR_HITS,
     IDC_WT_ENTRY, IDC_WT_ADD, IDC_WT_LIST, IDC_WT_REMOVE, IDC_WT_MEM, IDC_WT_BRK,
-    IDC_SRCH_KIND, IDC_SRCH_ENTRY, IDC_SRCH_NEXT, IDC_SRCH_PREV, IDC_MEM_SPACE, IDC_SCRATCH, IDC_KSTACK,
+    IDC_SRCH_KIND, IDC_SRCH_ENTRY, IDC_SRCH_NEXT, IDC_SRCH_PREV, IDC_MEM_SPACE,
     IDC_WT_SPACE,
-    IDC_CART_TEXT, IDC_CART_MAILBOX, IDC_CART_EVENTS, IDC_CART_PORTS, IDC_IO_LOG, IDC_LAMPS,
+    IDC_CARD_TEXT, IDC_CARD_PORTS, IDC_IO_LOG, IDC_MATRIX,
     IDC_SOUND_TEXT, IDC_SOUND_LEVEL, IDC_SOUND_LOG,
     IDC_H_REC0, IDC_H_REC1, IDC_H_CLEAR0, IDC_H_CLEAR1, IDC_H_FILTER0, IDC_H_FILTER1, IDC_H_RANGE0, IDC_H_RANGE1,
     IDC_H_TEXT0, IDC_H_TEXT1,
@@ -235,13 +233,12 @@ typedef struct {
     int nhistory, history_pos;
 
     /* the registers strip, under the tabs */
-    HWND reg_label[NREGS], reg[NREGS], chk[NCHECKS], kdepth, beam;
+    HWND reg_label[NREGS], reg[NREGS], chk[NCHECKS], flags, beam;
     int strip_rows;             /* register rows the strip's last layout used */
 
     /* memory */
     HWND mem_title, mem_space, mem_view, goto_label, mem_goto, write_label, mem_write;
     HWND srch_kind, srch_entry, srch_next, srch_prev, srch_note;
-    HWND scratch, kstack_head, kstack;
     int mem_sp;                 /* the space showing: OSI_SPACE_* */
     int mem_digits;             /* hex digits of an address in it */
     int mem_size;               /* its size in bytes */
@@ -249,12 +246,9 @@ typedef struct {
     int mem_hl_space;           /* ... and the space it was made in */
     uint32_t mem_hl_lo, mem_hl_hi;
     uint8_t *mem_buf;           /* what the dump shows (MEM_BYTES) */
-    osidebug_region mem_map[MEM_REGION_MAX];   /* the memory map the rows are labelled from (PROG) */
+    osidebug_region mem_map[MEM_REGION_MAX];   /* the memory map the rows are labelled from (CPU) */
     int mem_map_count;
     osidebug_cpu cpu;           /* as last read */
-    uint8_t prev_r[64];         /* the scratchpad before the last change, so changed cells show */
-    int prev_valid;
-    uint64_t changed_mask;      /* scratchpad cells that changed since the registers last differed */
     int mem_first;              /* the dump's first visible text line */
     int mem_follow;             /* scroll the highlight into view on the next refresh */
     int mem_recentre;           /* a stop happened: bring the PC's row into view */
@@ -276,16 +270,11 @@ typedef struct {
     osidebug_io io;
     osidebug_video vid;
 
-    /* cart & I/O: the cartridge, the mailbox page, the controllers, the ports and their logs */
-    HWND cart_mailbox_label, cart_mailbox, lamps, ports_label, ports_text;
-    HWND cart_ev_label, cart_events, io_log_label, io_log;
-    osidebug_cart cart_state;
-    osidebug_sound_event snd_events[EVENTS_MAX];
-    int nsnd;
+    /* card & I/O: the card's state, the keyboard matrix, the registers and the I/O log */
+    HWND matrix, ports_label, ports_text, io_log_label, io_log;
+    osidebug_card card_state;
     osidebug_io_event io_events[EVENTS_MAX];
     int nio;
-    osidebug_cart_event cart_events_buf[EVENTS_MAX];
-    int ncart_ev;
 
     /* symbols */
     HWND sym_filter_label, sym_filter, sym_count, sym_list;
@@ -307,8 +296,8 @@ typedef struct {
     char wt_sig[OSIWATCH_MAX * 120];
     int wt_sig_ok;
 
-    /* cart & I/O */
-    HWND cart_text;
+    /* card & I/O */
+    HWND card_text;
 
     /* trace (0) and history (1) share the engine's ring */
     HWND h_rec[2], h_clear[2], h_filter[2], h_range[2], h_note[2], h_text[2];
@@ -349,38 +338,32 @@ static debugger *g_dbg;
 
 /* The editable registers, in the order the strip lays them out: A and W in
  * hex, the ISAR in octal, the program and data counters in hex. */
-static const char *const k_reg_names[NREGS] = { "A", "W", "ISAR", "PC0", "PC1", "DC0", "DC1" };
-static const int k_reg_ids[NREGS] = { OSI_REG_A, OSI_REG_W, OSI_REG_ISAR, OSI_REG_PC0, OSI_REG_PC1, OSI_REG_DC0,
-                                      OSI_REG_DC1 };
-static const int k_reg_digits[NREGS] = { 2, 2, 2, 4, 4, 4, 4 };
+static const char *const k_reg_names[NREGS] = { "A", "X", "Y", "S", "P", "PC" };
+static const int k_reg_ids[NREGS] = { OSI_REG_A, OSI_REG_X, OSI_REG_Y, OSI_REG_S, OSI_REG_P, OSI_REG_PC };
+static const int k_reg_digits[NREGS] = { 2, 2, 2, 2, 2, 4 };
 
-/* The check boxes: S (positive), C, Z, O and ICB. */
-static const char *const k_chk_names[NCHECKS] = { "S", "C", "Z", "O", "ICB" };
-static const int k_chk_ids[NCHECKS] = { OSI_REG_SIGN, OSI_REG_CARRY, OSI_REG_ZERO, OSI_REG_OVERFLOW, OSI_REG_ICB };
+/* The flag boxes: N V B D I Z C (bit 5 is always set). */
+static const char *const k_chk_names[NCHECKS] = { "N", "V", "B", "D", "I", "Z", "C" };
+static const int k_chk_ids[NCHECKS] = { OSI_REG_N, OSI_REG_V, OSI_REG_B, OSI_REG_D, OSI_REG_I, OSI_REG_Z, OSI_REG_C };
 
-static const char *const k_save_kinds[NSAVE] = { "dis", "mailbox", "vram", "scratch", "cart", "screen", "vramshot",
+static const char *const k_save_kinds[NSAVE] = { "dis", "mem", "vram", "color", "card", "screen", "raster", "text",
                                                  "regs" };
 static const char *const k_save_titles[NSAVE] = {
-    "Disassembly (PROG $0000-$47FF)...", "Mailbox page ($F800-$FFFF)...", "VRAM (8192 bytes)...",
-    "Scratchpad (64 bytes)...", "Cartridge image...", "Screen (PPM)...", "Whole VRAM view (PPM)...",
-    "Registers (CPU, ports and I/O, text)..." };
+    "Disassembly ($0000-$FFFF as code)...", "Memory (the 64K CPU view)...", "Screen memory (1K)...",
+    "Colour memory (1K)...", "Card RAM (24K)...", "Screen (PPM)...", "Whole raster (PPM)...",
+    "Screen text...", "Registers (CPU, video, I/O and card, text)..." };
 
-static const char *const k_space_names[NSPACES] = { "PROG", "SCRATCH", "VRAM", "CART", "IO" };
+static const char *const k_space_names[NSPACES] = { "CPU", "VRAM", "COLOR", "CARD" };
 static const char *const k_space_titles[NSPACES] = {
-    "PROG: the 64K the CPU sees, labelled by the live memory map",
-    "SCRATCH: the 64 registers (r0-r63, octal as the ISAR holds them)",
-    "VRAM: the 128 x 64 video RAM, row * 128 + column, 2-bit cells",
-    "CART: the cartridge's own memory",
-    "IO: the ports as the CPU would read them now" };
+    "CPU: the 64K the 6502 sees, labelled by the live memory map",
+    "VRAM: the 1K screen memory at $D000 (an offset; row,col works in Go to)",
+    "COLOR: the Model 630's 1K colour memory at $D400, 4 bits a cell",
+    "CARD: the FujiNet card's 24K RAM ($2000-$7FFF), whether or not it is mapped" };
 
-#define NBPTYPES 8
-static const char *const k_bp_types[NBPTYPES] = { "Execute", "Read", "Write", "Access", "IN", "OUT", "VRAM",
-                                                  "SCRATCH" };
+#define NBPTYPES 4
+static const char *const k_bp_types[NBPTYPES] = { "Exec", "Read", "Write", "Access" };
 static const int k_bp_type_ids[NBPTYPES] = { OSIDEBUG_BP_EXEC, OSIDEBUG_BP_READ, OSIDEBUG_BP_WRITE,
-                                             OSIDEBUG_BP_ACCESS, OSIDEBUG_BP_IN, OSIDEBUG_BP_OUT, OSIDEBUG_BP_VRAM,
-                                             OSIDEBUG_BP_SCRATCH };
-static const int k_bp_spaces[NBPTYPES] = { OSI_SPACE_PROG, OSI_SPACE_PROG, OSI_SPACE_PROG, OSI_SPACE_PROG,
-                                           OSI_SPACE_IO, OSI_SPACE_IO, OSI_SPACE_VRAM, OSI_SPACE_SCRATCH };
+                                             OSIDEBUG_BP_ACCESS };
 
 /* ---- helpers ---------------------------------------------------------------- */
 
@@ -448,9 +431,8 @@ static char *strip(char *s)
 }
 
 /* The engine's address grammar in one space (labels, $ and 0x, o17 octal,
- * registers, label+n, lo-hi and lo..hi ranges; a bare token is hex in PROG,
- * VRAM, CART and IO and decimal in SCRATCH; "row,col" in VRAM). 1 and
- * lo..hi, or 0 with the reason in err. */
+ * registers, label+n, lo-hi and lo..hi ranges; a bare token is hex;
+ * "row,col" in VRAM and COLOR). 1 and lo..hi, or 0 with the reason in err. */
 static int parse_in_space(debugger *d, int space, const char *text, uint32_t *lo, uint32_t *hi, char *err, int errsz)
 {
     char buf[128], *s;
@@ -469,33 +451,33 @@ static int parse_in_space(debugger *d, int space, const char *text, uint32_t *lo
     return 1;
 }
 
-/* An expression through the engine's grammar (PROG); one value. 0 and
+/* An expression through the engine's grammar (CPU); one value. 0 and
  * *value, or -1 with the reason in err. */
 static int eval_expression(debugger *d, const char *text, long *value, char *err, int errsz)
 {
     uint32_t low, high;
-    if (!parse_in_space(d, OSI_SPACE_PROG, text, &low, &high, err, errsz)) return -1;
+    if (!parse_in_space(d, OSI_SPACE_CPU, text, &low, &high, err, errsz)) return -1;
     *value = (long)low;
     return 0;
 }
 
-/* A PROG address field: a label first, then bare digits as hex (as the dumps
+/* A CPU address field: a label first, then bare digits as hex (as the dumps
  * show them), else the engine's grammar, wrapped to 16 bits. -1 with the
  * reason in err when it is none of them. (The console keeps the engine's own
  * rule: bare digits decimal.) */
 static int resolve_addr(debugger *d, const char *text, char *err, int errsz)
 {
     uint32_t low, high;
-    if (!parse_in_space(d, OSI_SPACE_PROG, text, &low, &high, err, errsz)) return -1;
+    if (!parse_in_space(d, OSI_SPACE_CPU, text, &low, &high, err, errsz)) return -1;
     return (int)(low & 0xFFFF);
 }
 
-/* A PROG range field: "lo-hi" or "lo..hi", else a label, an address or an
+/* A CPU range field: "lo-hi" or "lo..hi", else a label, an address or an
  * expression (one byte). */
 static int parse_range_ui(debugger *d, const char *text, uint16_t *lo, uint16_t *hi, char *err, int errsz)
 {
     uint32_t low, high;
-    if (!parse_in_space(d, OSI_SPACE_PROG, text, &low, &high, err, errsz)) return 0;
+    if (!parse_in_space(d, OSI_SPACE_CPU, text, &low, &high, err, errsz)) return 0;
     *lo = (uint16_t)low;
     *hi = (uint16_t)high;
     return 1;
@@ -511,23 +493,6 @@ static int parse_hexish(debugger *d, const char *text, long *out)
     s = strip(buf);
     if (!*s) return 0;
     v = strtol(s, &end, 16);
-    if (end != s && !*end) {
-        *out = v;
-        return 1;
-    }
-    err[0] = '\0';
-    return eval_expression(d, s, out, err, sizeof err) == 0;
-}
-
-/* The ISAR box: octal digits as the box shows them, else the grammar. */
-static int parse_isar(debugger *d, const char *text, long *out)
-{
-    char buf[64], err[64], *s, *end;
-    long v;
-    snprintf(buf, sizeof buf, "%s", text);
-    s = strip(buf);
-    if (!*s) return 0;
-    v = strtol(s, &end, 8);
     if (end != s && !*end) {
         *out = v;
         return 1;
@@ -808,71 +773,37 @@ static void refresh_status(debugger *d)
     InvalidateRect(d->status, NULL, TRUE);
 }
 
-/* The BIOS's K stack: r59 points at the top (40..58), two bytes a return. */
-static void refresh_kstack(debugger *d)
-{
-    static char text[1024];
-    const osidebug_cpu *c = &d->cpu;
-    size_t len = 0;
-    int i;
-    if (c->k_depth < 0) {
-        len = addf(text, len, sizeof text, "r59 = %02o (octal 0%o): not a K-stack pointer\n(r40-r59 is the stack; "
-                   "r59 odd, 40-58 when in use)", c->r[59], c->r[59]);
-    } else {
-        len = addf(text, len, sizeof text, "r59 = %d (depth %d)", c->r[59], c->k_depth);
-        for (i = 0; i < c->k_depth && i < 10; i++) {
-            char name[48];
-            name[0] = '\0';
-            osidebug_address_label(d->dbg, c->k_stack[i], name, sizeof name);
-            len = addf(text, len, sizeof text, "\n%2d: $%04X%s%s", i + 1, c->k_stack[i], name[0] ? "  " : "", name);
-        }
-        if (c->k_depth == 0) len = addf(text, len, sizeof text, "\n(empty)");
-    }
-    set_text_at(d->kstack, text, 0);
-}
-
 static void refresh_cpu(debugger *d)
 {
     osidebug_cpu *c = &d->cpu;
-    char buf[240];
+    char buf[300];
     int i;
     osidebug_cpu_get(d->dbg, c);
 
-    /* the scratchpad cells that changed since the registers last differed */
-    if (!d->prev_valid || memcmp(d->prev_r, c->r, sizeof c->r) != 0) {
-        uint64_t m = 0;
-        if (d->prev_valid)
-            for (i = 0; i < 64; i++)
-                if (d->prev_r[i] != c->r[i]) m |= 1ull << i;
-        d->changed_mask = m;
-        memcpy(d->prev_r, c->r, sizeof c->r);
-        d->prev_valid = 1;
-    }
     {
-        const unsigned v[NREGS] = { c->a, c->w, c->isar & 63u, c->pc0, c->pc1, c->dc0, c->dc1 };
+        const unsigned v[NREGS] = { c->a, c->x, c->y, c->s, c->p, (unsigned)c->pc & 0xFFFFu };
         for (i = 0; i < NREGS; i++) {
             if (GetFocus() == d->reg[i]) continue;      /* do not fight the user's typing */
-            if (i == 2) snprintf(buf, sizeof buf, "%02o", v[i]);
-            else snprintf(buf, sizeof buf, "%0*X", k_reg_digits[i], v[i] & ((1u << (4 * k_reg_digits[i])) - 1u));
+            snprintf(buf, sizeof buf, "%0*X", k_reg_digits[i], v[i] & ((1u << (4 * k_reg_digits[i])) - 1u));
             set_label(d->reg[i], buf);
         }
     }
     {
-        const int on[NCHECKS] = { c->sign, c->carry, c->zero, c->overflow, c->icb };
+        const int on[NCHECKS] = { c->n, c->v, c->b, c->d, c->i, c->z, c->c };
         d->updating = 1;
         for (i = 0; i < NCHECKS; i++)
             SendMessageA(d->chk[i], BM_SETCHECK, on[i] ? BST_CHECKED : BST_UNCHECKED, 0);
         d->updating = 0;
     }
-    if (c->k_depth < 0) snprintf(buf, sizeof buf, "K depth -  (r59 = %02o)", c->r[59]);
-    else snprintf(buf, sizeof buf, "K depth %d  (r59 = %d)", c->k_depth, c->r[59]);
-    set_label(d->kdepth, buf);
-    snprintf(buf, sizeof buf, "PC $%04X   Line %d  Cycle %d  Frame %u  Cycles %llu%s", (unsigned)c->pc & 0xFFFFu, c->vpos,
-             c->hpos, (unsigned)c->frame, (unsigned long long)c->cycles,
-             c->illegal_count ? "  (illegal opcodes run)" : "");
+    /* P as letters (a set flag in capitals), then what the CPU is doing */
+    snprintf(buf, sizeof buf, "%c%c-%c%c%c%c%c%s%s%s%s%s", c->n ? 'N' : 'n', c->v ? 'V' : 'v', c->b ? 'B' : 'b',
+             c->d ? 'D' : 'd', c->i ? 'I' : 'i', c->z ? 'Z' : 'z', c->c ? 'C' : 'c',
+             c->jammed ? "   JAM (BREAK frees it)" : "", c->in_reset ? "   in reset (BREAK held)" : "",
+             c->irq ? "   IRQ" : "", c->nmi ? "   NMI" : "", c->undocumented ? "   (undocumented opcodes run)" : "");
+    set_label(d->flags, buf);
+    snprintf(buf, sizeof buf, "PC $%04X   Line %d  Cycle %d  Frame %u  Cycles %llu", (unsigned)c->pc & 0xFFFFu, c->vpos,
+             c->hpos, (unsigned)c->frame, (unsigned long long)c->cycles);
     set_label(d->beam, buf);
-    dbg_scratch_update(d->scratch, c, d->changed_mask, d->mono, d->mono_w, d->mono_h, d->dpi);
-    refresh_kstack(d);
 }
 
 /* ---- the memory dump ------------------------------------------------------------ */
@@ -926,7 +857,6 @@ static void mem_scroll_to(debugger *d, int first)
 /* A row's address in the space's own notation. */
 static int mem_addr_text(const debugger *d, int base, char *out, size_t n)
 {
-    if (d->mem_sp == OSI_SPACE_SCRATCH) return snprintf(out, n, "r%02d", base);
     return snprintf(out, n, "%0*X", d->mem_digits, base);
 }
 
@@ -943,8 +873,7 @@ static void paint_mem(debugger *d, HDC dc, const RECT *c)
         if (line == 0) {
             SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
             for (col = 0; col < 16; col++) {
-                const int len = d->mem_sp == OSI_SPACE_SCRATCH ? snprintf(t, sizeof t, "%d", col)
-                                                               : snprintf(t, sizeof t, "%X", col);
+                const int len = snprintf(t, sizeof t, "%X", col);
                 TextOutA(dc, x0 + cw * (aw + col * 3 + (col >= 8)), ty, t, len);
             }
         } else {
@@ -977,10 +906,14 @@ static void paint_mem(debugger *d, HDC dc, const RECT *c)
                 char region[64];
                 const int rx = x0 + cw * (aw + 16 * 3 + 2 + 16 + 2);
                 region[0] = '\0';
-                if (d->mem_sp == OSI_SPACE_PROG)
+                if (d->mem_sp == OSI_SPACE_CPU)
                     osimem_region_name(d->mem_map, d->mem_map_count, (uint16_t)base, region, sizeof region);
                 else if (d->mem_sp == OSI_SPACE_VRAM)
-                    snprintf(region, sizeof region, "row %d, columns %d-%d", base / 128, base % 128, base % 128 + 15);
+                    snprintf(region, sizeof region, "screen $%04X", 0xD000 + base);
+                else if (d->mem_sp == OSI_SPACE_COLOR)
+                    snprintf(region, sizeof region, "colour $%04X", 0xD400 + base);
+                else if (d->mem_sp == OSI_SPACE_CARD)
+                    snprintf(region, sizeof region, "card RAM $%04X", 0x2000 + base);
                 SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
                 TextOutA(dc, rx, ty, region, (int)strlen(region));
             }
@@ -1078,7 +1011,7 @@ static LRESULT CALLBACK memview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 static void refresh_mem(debugger *d)
 {
-    static const int digits[NSPACES] = { 4, 3, 4, 5, 2 };
+    static const int digits[NSPACES] = { 4, 3, 3, 4 };
     int size = osidebug_space_size(d->dbg, d->mem_sp);
     d->mem_digits = digits[d->mem_sp];
     if (size < 0) size = 0;
@@ -1086,21 +1019,17 @@ static void refresh_mem(debugger *d)
     d->mem_size = size;
     memset(d->mem_buf, 0, MEM_BYTES);
     if (size > 0) osidebug_read(d->dbg, d->mem_sp, 0, d->mem_buf, size);
-    if (d->mem_sp == OSI_SPACE_PROG) {
+    if (d->mem_sp == OSI_SPACE_CPU) {
         d->mem_map_count = osidebug_memory_map(d->dbg, d->mem_map, MEM_REGION_MAX);
         if (d->mem_map_count < 0) d->mem_map_count = 0;
     }
     if (d->mem_recentre) {
-        /* a new stop: PROG to the PC, a third of the way down; VRAM to the cell the next strobe writes */
+        /* a new stop: CPU to the PC, a third of the way down */
         d->mem_recentre = 0;
-        if (d->mem_sp == OSI_SPACE_PROG) {
+        if (d->mem_sp == OSI_SPACE_CPU) {
             osidebug_cpu cpu;
             osidebug_cpu_get(d->dbg, &cpu);
             mem_scroll_to(d, 1 + (cpu.pc & 0xFFFF) / 16 - mem_vis_rows(d) / 3);
-        } else if (d->mem_sp == OSI_SPACE_VRAM) {
-            osidebug_video v;
-            osidebug_video_get(d->dbg, &v);
-            mem_scroll_to(d, 1 + (v.row * 128 + v.col) / 16 - mem_vis_rows(d) / 3);
         } else {
             mem_scroll_to(d, 0);
         }
@@ -1111,7 +1040,7 @@ static void refresh_mem(debugger *d)
 
 static void layout(debugger *d);
 
-/* The Memory tab shows `space`: its dump, and the scratchpad grid above it for SCRATCH. */
+/* The Memory tab shows `space`. */
 static void set_mem_space(debugger *d, int space)
 {
     if (space < 0 || space >= NSPACES) return;
@@ -1124,9 +1053,6 @@ static void set_mem_space(debugger *d, int space)
     SendMessageA(d->mem_space, CB_SETCURSEL, (WPARAM)space, 0);
     d->updating = 0;
     set_label(d->mem_title, k_space_titles[space]);
-    ShowWindow(d->scratch, space == OSI_SPACE_SCRATCH ? SW_SHOW : SW_HIDE);
-    ShowWindow(d->kstack_head, space == OSI_SPACE_SCRATCH ? SW_SHOW : SW_HIDE);
-    ShowWindow(d->kstack, space == OSI_SPACE_SCRATCH ? SW_SHOW : SW_HIDE);
     layout(d);
     refresh_mem(d);
 }
@@ -1308,164 +1234,118 @@ static void refresh_watches(debugger *d)
     InvalidateRect(d->wt_list, NULL, TRUE);
 }
 
-/* ---- cart & I/O ------------------------------------------------------------------- */
+/* ---- card & I/O ------------------------------------------------------------------- */
 
-static int cart_is_fujinet(const osidebug_cart *c)
+/* The FujiNet card (osidebug_card) and the memory map as text; the keyboard
+ * matrix beside it; the registers ($D800, $DF00, the cassette ACIA, the
+ * 630's tone) and the I/O event log. */
+static void refresh_card(debugger *d)
 {
-    return c->present && c->type_name && strcmp(c->type_name, "FujiNet") == 0;
-}
-
-/* A hex dump of the mailbox page ($F800-$FFFF), 16 bytes a line. */
-static size_t mailbox_dump(char *s, size_t cap, const uint8_t *page)
-{
-    size_t len = 0;
-    int row, col;
-    for (row = 0; row < 0x800 / 16; row++) {
-        len = addf(s, len, cap, "%04X ", 0xF800 + row * 16);
-        for (col = 0; col < 16; col++) len = addf(s, len, cap, " %02X", page[row * 16 + col]);
-        len = addf(s, len, cap, "\n");
-    }
-    return len;
-}
-
-static void refresh_cart(debugger *d)
-{
-    static char text[16384], current[16384], dump[0x800 / 16 * 56 + 64], dump_current[0x800 / 16 * 56 + 64];
-    static char ev[EVENTS_MAX * 80 + 64], ev_current[EVENTS_MAX * 80 + 64];
+    static char text[16384], current[16384], ports[3072], ports_current[3072];
     static char logbuf[EVENTS_MAX * 80 + 64], log_current[EVENTS_MAX * 80 + 64];
-    static char ports[2048], ports_current[2048];
-    static const char *const kinds[5] = { "?", "REG", "TX", "BANK", "SWAP" };
-    osidebug_cart *c = &d->cart_state;
+    osidebug_card *c = &d->card_state;
     size_t len = 0;
     int index;
     char info[256];
 
-    osidebug_cart_get(d->dbg, c);
-    osidebug_cart_info(d->dbg, info, sizeof info);
+    osidebug_card_get(d->dbg, c);
+    osidebug_card_info(d->dbg, info, sizeof info);
     osidebug_io_get(d->dbg, &d->io);
     osidebug_video_get(d->dbg, &d->vid);
     d->mem_map_count = osidebug_memory_map(d->dbg, d->mem_map, MEM_REGION_MAX);
     if (d->mem_map_count < 0) d->mem_map_count = 0;
-    dbg_lamps_update(d->lamps, &d->io, &d->vid, d->mono, d->mono_w, d->mono_h, d->dpi);
+    dbg_matrix_update(d->matrix, &d->io, d->mono, d->mono_w, d->mono_h, d->dpi);
 
     if (!c->present) {
-        len = addf(text, len, sizeof text, "No cartridge is running.\n");
-        dump[0] = '\0';
+        len = addf(text, len, sizeof text, "No FujiNet card is fitted (Preferences \xe2\x96\xb8 Machine).\n");
     } else {
-        len = addf(text, len, sizeof text, "%s\n\nType            %s\n", info, c->type_name ? c->type_name : "?");
-        if (cart_is_fujinet(c)) {
-            const uint8_t *sp = c->status_page;
-            len = addf(text, len, sizeof text,
-                "Link            %s%s\n"
-                "Mailbox         %s\n"
-                "Running         %s\n"
-                "Armed           %s\n"
-                "Live image      %u bytes, CRC-32 %08X\n",
-                c->link_up ? "up" : "down", c->link_off ? " (switched off)" : "",
-                c->mailbox ? "open" : "closed",
-                c->app_live ? "a FujiNet app" : c->booted_game ? "a game from the network" : "CONFIG",
-                c->armed ? "yes (a swap waits for the console)" : "no", c->live_size, c->live_crc);
-            if (c->staged_size)
-                len = addf(text, len, sizeof text, "Staged          %s%s, %u bytes, CRC-32 %08X\n",
-                           c->staged_app ? "an app" : "a game", c->staged_mailbox ? " that claims the mailbox" : "",
-                           c->staged_size, c->staged_crc);
-            else
-                len = addf(text, len, sizeof text, "Staged          nothing\n");
-            len = addf(text, len, sizeof text, "Swaps           %d\nAPPBANK pages   %d", c->swaps, c->npages);
-            if (c->page >= 0) len = addf(text, len, sizeof text, ", page %d at $4800\n", c->page);
-            else len = addf(text, len, sizeof text, ", none showing at $4800\n");
-            len = addf(text, len, sizeof text,
-                "Boot            state %d   %d%%   error %d\n\n"
-                "The status page ($FC00-$FC0F)\n"
-                "  ACKSEQ $%02X   STATUS $%02X (link %d, busy %d)   ERR $%02X   REPLY_CMD $%02X\n"
-                "  RXLEN %u   BOOT_STATE %u   BOOT_PCT %u   BOOT_ERR %u\n"
-                "  MAGIC \"%c%c\"   PROTO_VER %u   TICK %u (60 Hz count)\n"
-                "Queue           %u deep\n",
-                c->boot_state, c->boot_pct, c->boot_err, sp[0], sp[1], sp[1] & 1, (sp[1] >> 1) & 1, sp[2], sp[3],
-                sp[4] | (sp[5] << 8), sp[6], sp[7], sp[8], sp[9] >= 32 && sp[9] < 127 ? sp[9] : '.',
-                sp[10] >= 32 && sp[10] < 127 ? sp[10] : '.', sp[11], c->tick, c->queue_depth);
-            mailbox_dump(dump, sizeof dump, c->mailbox_page);
-        } else {
-            len = addf(text, len, sizeof text, "Softlist        %s\n", c->softlist_name ? c->softlist_name : "(not in the list)");
-            if (c->description) len = addf(text, len, sizeof text, "Description     %s\n", c->description);
-            len = addf(text, len, sizeof text, "ROM             %u bytes, CRC-32 %08X\n", c->rom_size, c->rom_crc);
-            if (c->ram_size) len = addf(text, len, sizeof text, "RAM             %u %s\n", c->ram_size,
-                                        c->ram_size == 1024 ? "bits (a 2102)" : "bytes");
-            else len = addf(text, len, sizeof text, "RAM             none\n");
-            if (c->bank || c->half) len = addf(text, len, sizeof text, "Bank            %d (half %d)\n", c->bank, c->half);
-            snprintf(dump, sizeof dump, "(the mailbox page is the FujiNet cartridge's)");
-        }
+        static const char *const link_states[3] = { "idle", "waiting for a reply", "orphaned" };
+        len = addf(text, len, sizeof text, "%s\n\n", info);
+        len = addf(text, len, sizeof text,
+            "Link            %s, %s\n"
+            "RAM blocks      %s %s %s   floppy %s   (enabled $%02X, NVRAM $%02X, DIP forced off $%02X)\n"
+            "CONFIG prefs    $%02X: %s %s %s\n\n",
+            c->link_up ? "up" : "down", c->link_state >= 0 && c->link_state < 3 ? link_states[c->link_state] : "?",
+            c->enabled & 1 ? "on" : "off", c->enabled & 2 ? "on" : "off", c->enabled & 4 ? "on" : "off",
+            c->enabled & 8 ? "on" : "off", c->enabled, c->saved, c->forced_off, c->prefs,
+            c->prefs & 1 ? "48x12" : "24x24", c->prefs & 2 ? "colour" : "mono", c->prefs & 4 ? "32x28" : "");
+        len = addf(text, len, sizeof text,
+            "Floppy PIA $C000   ORA $%02X DDRA $%02X CRA $%02X   ORB $%02X DDRB $%02X CRB $%02X   port A reads $%02X\n"
+            "Floppy ACIA $C010  CR $%02X SR $%02X RDR $%02X\n"
+            "Drive           %c   tracks A %d, B %d   head %s%s\n"
+            "Disks           A %s%s, B %s%s\n"
+            "Revolution      %s   %u us in   slot %d%s\n"
+            "Track buffer    %s\n\n",
+            c->pia_ora, c->pia_ddra, c->pia_cra, c->pia_orb, c->pia_ddrb, c->pia_crb, c->pia_in_a, c->acia_cr, c->acia_sr,
+            c->acia_rdr, c->drive ? 'B' : 'A', c->track[0], c->track[1], c->head_loaded ? "loaded" : "unloaded",
+            c->writing ? ", write gate open" : "", c->present_mask & 1 ? "mounted" : "empty",
+            c->wprot_mask & 1 ? " (protected)" : "", c->present_mask & 2 ? "mounted" : "empty",
+            c->wprot_mask & 2 ? " (protected)" : "", c->index ? "INDEX hole" : "no index", (unsigned)c->rev_pos_us,
+            c->slot, c->slot < 0 ? " (in the hole)" : "", c->track_loaded ? "loaded" : "not loaded");
+        len = addf(text, len, sizeof text,
+            "Pipe $C200      STATUS $%02X   %d byte%s waiting, %d queued to send   TICK $%02X\n",
+            c->pipe_status, c->pipe_avail, c->pipe_avail == 1 ? "" : "s", c->pipe_tx, c->tick);
     }
-    len = addf(text, len, sizeof text, "\nMemory map (PROG, as mapped now)\n");
+    len = addf(text, len, sizeof text, "\nMemory map (CPU, as mapped now)\n");
     for (index = 0; index < d->mem_map_count; index++)
         len = addf(text, len, sizeof text, "  %04X-%04X  %c%c  %s\n", d->mem_map[index].low, d->mem_map[index].high,
                    d->mem_map[index].readable ? 'r' : '-', d->mem_map[index].writable ? 'w' : '-',
                    d->mem_map[index].name);
     if (strcmp(text, current) != 0) {
         memcpy(current, text, sizeof current);
-        set_text_at(d->cart_text, text, 0);
-    }
-    if (strcmp(dump, dump_current) != 0) {
-        memcpy(dump_current, dump, sizeof dump_current);
-        set_text_at(d->cart_mailbox, dump, 0);
+        set_text_at(d->card_text, text, 0);
     }
 
-    /* the ports, raw / complemented / decoded, and the 2102 latch */
+    /* the registers: $D800, $DF00, the cassette ACIA, the 630 */
     {
         const osidebug_video *v = &d->vid;
-        static const char *const freq[4] = { "off", "1 kHz", "500 Hz", "120 Hz" };
+        const osidebug_io *io = &d->io;
+        int row;
         len = 0;
-        len = addf(ports, len, sizeof ports, "%s%s   %s\n", osi_machine_name(d->io.machine), d->io.is_pal ? " (PAL)" : "",
-                   d->io.reset_held ? "RESET held" : "RESET released");
-        len = addf(ports, len, sizeof ports, "Port   latch  ~latch  reads  meaning\n");
-        len = addf(ports, len, sizeof ports, "0      $%02X    $%02X    $%02X   strobe %s, controllers %s, panel latch $%X\n", v->port0,
-                   (~v->port0) & 0xFF, v->in0, v->strobe ? "up" : "down", v->controllers_enabled ? "read" : "off",
-                   v->panel_latch);
-        len = addf(ports, len, sizeof ports, "1      $%02X    $%02X    $%02X   value %d\n", v->port1, (~v->port1) & 0xFF, v->in1,
-                   v->value);
-        len = addf(ports, len, sizeof ports, "4      $%02X    $%02X    $%02X   column %d\n", v->port4, (~v->port4) & 0xFF, v->in4,
-                   v->col);
-        len = addf(ports, len, sizeof ports, "5      $%02X    $%02X    $%02X   row %d, sound %d (%s)\n", v->port5,
-                   (~v->port5) & 0xFF, v->in5, v->row, v->sound_mode, freq[v->sound_mode & 3]);
-        if (d->io.has_2102)
-            len = addf(ports, len, sizeof ports, "2102 RAM  port $%02X, address $%03X (%u), bit %d\n", d->io.ram_port,
-                       d->io.ram_addr, d->io.ram_addr, d->io.ram_bit);
-        else
-            len = addf(ports, len, sizeof ports, "2102 RAM  none (the Maze and Hangman Videocarts have one)\n");
+        len = addf(ports, len, sizeof ports, "%s   %s\n", osi_machine_name(io->machine),
+                   io->break_held ? "BREAK held" : "BREAK released");
+        len = addf(ports, len, sizeof ports, "$D800 (write)  $%02X   %s%s%s\n", v->d800, v->wide ? "64 x 16" : "32 x 32",
+                   v->color_on ? ", colour on" : "", v->dac_on ? ", DAC on" : "");
+        len = addf(ports, len, sizeof ports, "$DF00           select $%02X, reads $%02X   SHIFT LOCK %s\n", io->row_select,
+                   io->reads_as, io->shift_lock ? "on" : "off");
+        len = addf(ports, len, sizeof ports, "Matrix (1 = down)");
+        for (row = 0; row < 8; row++) len = addf(ports, len, sizeof ports, " r%d=$%02X", row, io->matrix[row]);
+        len = addf(ports, len, sizeof ports, "\n");
+        len = addf(ports, len, sizeof ports, "Cassette ACIA $F000  CR $%02X SR $%02X RDR $%02X TDR $%02X   %d baud%s%s\n",
+                   io->acia_cr, io->acia_sr, io->acia_rdr, io->acia_tdr, io->baud,
+                   io->tape_playing ? "   playing" : "", io->tape_recording ? "   recording" : "");
+        if (io->tape_playing)
+            len = addf(ports, len, sizeof ports, "                      %u of %u bytes sent\n", (unsigned)io->tape_pos,
+                       (unsigned)io->tape_len);
+        if (io->tape_recording || io->tape_recorded)
+            len = addf(ports, len, sizeof ports, "                      %u bytes recorded\n", (unsigned)io->tape_recorded);
+        len = addf(ports, len, sizeof ports, "630 tone        $F7C0 $%02X, $F7E0 $%02X   %s", io->tone_div, io->ctl630,
+                   io->tone_on ? "tone on" : "tone off");
+        if (io->tone_on) len = addf(ports, len, sizeof ports, ", %d Hz", io->tone_hz);
+        len = addf(ports, len, sizeof ports, "\n");
         if (strcmp(ports, ports_current) != 0) {
             memcpy(ports_current, ports, sizeof ports_current);
             set_text_at(d->ports_text, ports, 0);
         }
     }
 
-    /* the cartridge's events, and the port log */
+    /* the I/O event log */
     {
         int follow;
-        len = 0;
-        ev[0] = '\0';
-        d->ncart_ev = c->present ? osidebug_cart_events(d->dbg, d->cart_events_buf, EVENTS_MAX) : 0;
-        if (d->ncart_ev < 0) d->ncart_ev = 0;
-        for (index = 0; index < d->ncart_ev; index++) {
-            const osidebug_cart_event *e = &d->cart_events_buf[index];
-            len = addf(ev, len, sizeof ev, "%sf%-6u pc $%04X  %-4s reg $%02X = $%02X", index ? "\n" : "", e->frame, e->pc,
-                       kinds[e->kind <= 4 ? e->kind : 0], e->reg, e->value);
-        }
-        if (d->ncart_ev == 0) len = addf(ev, len, sizeof ev, "(no cartridge events since the debugger attached)");
-        if (strcmp(ev, ev_current) != 0) {
-            follow = edit_at_end(d, d->cart_events);
-            memcpy(ev_current, ev, sizeof ev_current);
-            set_text_at(d->cart_events, ev, follow);
-        }
         len = 0;
         logbuf[0] = '\0';
         d->nio = osidebug_io_events(d->dbg, d->io_events, EVENTS_MAX);
         if (d->nio < 0) d->nio = 0;
         for (index = 0; index < d->nio; index++) {
             const osidebug_io_event *e = &d->io_events[index];
-            len = addf(logbuf, len, sizeof logbuf, "%sf%-6u pc $%04X  %s $%02X %s $%02X", index ? "\n" : "", e->frame, e->pc,
-                       e->is_write ? "OUT" : "IN ", e->port, e->is_write ? "<-" : "->", e->value);
+            char name[48];
+            name[0] = '\0';
+            osidebug_address_label(d->dbg, e->addr, name, sizeof name);
+            len = addf(logbuf, len, sizeof logbuf, "%sf%-6u pc $%04X  %s $%04X %s $%02X%s%s", index ? "\n" : "", e->frame,
+                       e->pc, e->is_write ? "W" : "R", e->addr, e->is_write ? "<-" : "->", e->value, name[0] ? "  " : "",
+                       name);
         }
-        if (d->nio == 0) len = addf(logbuf, len, sizeof logbuf, "(no port accesses since the debugger attached)");
+        if (d->nio == 0) len = addf(logbuf, len, sizeof logbuf, "(no I/O accesses since the debugger attached)");
         if (strcmp(logbuf, log_current) != 0) {
             follow = edit_at_end(d, d->io_log);
             memcpy(log_current, logbuf, sizeof log_current);
@@ -1474,42 +1354,48 @@ static void refresh_cart(debugger *d)
     }
 }
 
-/* The beeper: its mode and level, the ~2 ms forced-on interval and the
- * sound-mode timeline. */
+/* Sound: the 8-bit DAC ($DF00's writes, enabled by $D800 bit 4 on a Series
+ * II), the 630's tone ($F7C0 divisor, $F7E0 bit 1) and the writes to those
+ * registers, newest last. */
 static void refresh_sound(debugger *d)
 {
     static char text[2048], current[2048], log[EVENTS_MAX * 80 + 64], log_current[EVENTS_MAX * 80 + 64];
-    static const char *const freq[4] = { "off", "1 kHz", "500 Hz", "120 Hz" };
+    static osidebug_io_event events[EVENTS_MAX];
     osidebug_io io;
     size_t len = 0;
-    int index, level;
+    int index, n, shown = 0;
 
     osidebug_io_get(d->dbg, &io);
     d->io = io;
-    level = io.sound_level < 0 ? 0 : io.sound_level > 32767 ? 32767 : io.sound_level;
-    len = addf(text, len, sizeof text, "Beeper     mode %d: %s%s\nLevel      %d of 32767\n", io.sound_mode,
-               freq[io.sound_mode & 3], io.sound_forced ? "   (forced on: the ~2 ms after a change)" : "", level);
-    len = addf(text, len, sizeof text, "Changes    %u mode changes, %llu samples since power-on\n", io.sound_changes,
-               (unsigned long long)io.audio_samples);
+    len = addf(text, len, sizeof text, "DAC        %s   last value $%02X (%d of 255)\n", io.dac_on ? "on" : "off", io.dac_value,
+               io.dac_value);
+    len = addf(text, len, sizeof text, "630 tone   %s", io.tone_on ? "on" : "off");
+    if (io.tone_on) len = addf(text, len, sizeof text, "   divisor $%02X   %d Hz", io.tone_div, io.tone_hz);
+    len = addf(text, len, sizeof text, "   ($F7C0 $%02X, $F7E0 $%02X)\n", io.tone_div, io.ctl630);
+    len = addf(text, len, sizeof text, "Samples    %llu since power-on (%d Hz host rate)\n", (unsigned long long)io.audio_samples,
+               OSISESSION_AUDIO_RATE);
     len = addf(text, len, sizeof text,
-               "\nThe Channel F has no sound chip: port 5 bits 7-6 pick the tone (0 off, 1 1 kHz, 2 500 Hz,\n"
-               "3 120 Hz) and the level shown is the beeper's envelope.\n");
+               "\nThe C1P has no sound chip. A Series II drives an 8-bit DAC on $DF00 (the keyboard select, bit 4 of\n"
+               "$D800 enables it); a Series I a 4-bit one on the keyboard port; the Model 630 adds a tone generator.\n");
     if (strcmp(text, current) != 0) {
         memcpy(current, text, sizeof current);
         set_text_at(d->sound_text, text, 0);
     }
-    SendMessageA(d->sound_level, PBM_SETPOS, (WPARAM)level, 0);
+    SendMessageA(d->sound_level, PBM_SETPOS, (WPARAM)(io.dac_on ? io.dac_value : 0), 0);
 
-    d->nsnd = osidebug_sound_events(d->dbg, d->snd_events, EVENTS_MAX);
-    if (d->nsnd < 0) d->nsnd = 0;
-    len = 0;
+    n = osidebug_io_events(d->dbg, events, EVENTS_MAX);
+    if (n < 0) n = 0;
     log[0] = '\0';
-    for (index = 0; index < d->nsnd; index++) {
-        const osidebug_sound_event *e = &d->snd_events[index];
-        len = addf(log, len, sizeof log, "%sf%-6u pc $%04X  mode %d -> %d  (%s)", index ? "\n" : "", e->frame, e->pc,
-                   e->old_mode, e->mode, freq[e->mode & 3]);
+    len = 0;
+    for (index = 0; index < n; index++) {
+        const osidebug_io_event *e = &events[index];
+        if (e->addr != 0xDF00 && e->addr != 0xD800 && e->addr != 0xF7C0 && e->addr != 0xF7E0) continue;
+        if (!e->is_write) continue;
+        len = addf(log, len, sizeof log, "%sf%-6u pc $%04X  $%04X <- $%02X", shown ? "\n" : "", e->frame, e->pc, e->addr,
+                   e->value);
+        shown++;
     }
-    if (d->nsnd == 0) len = addf(log, len, sizeof log, "(no mode changes since the debugger attached)");
+    if (!shown) len = addf(log, len, sizeof log, "(no writes to $DF00, $D800, $F7C0 or $F7E0 since the debugger attached)");
     if (strcmp(log, log_current) != 0) {
         const int follow = edit_at_end(d, d->sound_log);
         memcpy(log_current, log, sizeof log_current);
@@ -1538,24 +1424,18 @@ static void refresh_symbols(debugger *d)
     SendMessageA(d->sym_list, LVM_DELETEALLITEMS, 0, 0);
     for (index = 0; index < shown; index++) {
         uint16_t address = 0;
-        char name[96], address_text[16], bank_text[16];
+        char name[96], address_text[16];
         int bank = OSIDEBUG_SYM_ANY;
         LVITEMA item;
         if (!osidebug_symbols_get(d->dbg, d->sym_indices[index], &address, name, sizeof name, &bank)) continue;
-        if (bank == OSIDEBUG_SYM_PORT) {
-            snprintf(address_text, sizeof address_text, "%02X", address);
-            snprintf(bank_text, sizeof bank_text, "port");
-        } else {
-            snprintf(address_text, sizeof address_text, "%04X", address);
-            snprintf(bank_text, sizeof bank_text, bank >= 0 ? "%d" : "", bank);
-        }
+        (void)bank;
+        snprintf(address_text, sizeof address_text, "%04X", address);
         memset(&item, 0, sizeof item);
         item.mask = LVIF_TEXT;
         item.iItem = index;
         item.pszText = address_text;
         SendMessageA(d->sym_list, LVM_INSERTITEMA, 0, (LPARAM)&item);
         lv_set(d->sym_list, index, 1, name);
-        lv_set(d->sym_list, index, 2, bank_text);
     }
     SendMessageA(d->sym_list, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(d->sym_list, NULL, TRUE);
@@ -1636,14 +1516,14 @@ static void refresh_fujinet(debugger *d, int force)
 
     char status[128];
     if (osisession_fujinet_external(d->session)) {
-        osisession_cart_status(d->session, status, sizeof status);
-        snprintf(note, sizeof note, "External FujiNet at %s. Cartridge: %s.", osisession_boip_endpoint(d->session),
+        osisession_card_status(d->session, status, sizeof status);
+        snprintf(note, sizeof note, "External FujiNet at %s. Card: %s.", osisession_boip_endpoint(d->session),
                  status);
     } else if (!osisession_fujinet_running(d->session)) {
-        snprintf(note, sizeof note, "FujiNet is off (Settings \xe2\x96\xb8 FujiNet).");
+        snprintf(note, sizeof note, "FujiNet is off (Preferences \xe2\x96\xb8 FujiNet).");
     } else {
-        osisession_cart_status(d->session, status, sizeof status);
-        snprintf(note, sizeof note, "FujiNet is on. Cartridge: %s.", status);
+        osisession_card_status(d->session, status, sizeof status);
+        snprintf(note, sizeof note, "FujiNet is on. Card: %s.", status);
     }
     set_label(d->fuji_note, note);
     state[0] = '\0';
@@ -1677,7 +1557,7 @@ static void refresh_tab(debugger *d, int page)
     case TAB_MEMORY: refresh_mem(d); break;
     case TAB_BREAKS: refresh_bps(d); break;
     case TAB_WATCHES: refresh_watches(d); break;
-    case TAB_CART: refresh_cart(d); break;
+    case TAB_CARD: refresh_card(d); break;
     case TAB_TRACE: hist_refresh(d, 0, 0); break;
     case TAB_HISTORY: hist_refresh(d, 1, 0); break;
     case TAB_VIDEO: if (d->video) dbg_video_refresh(d->video, 0); break;
@@ -1905,8 +1785,8 @@ static void on_reg(debugger *d, int i)
     char buf[32];
     long v;
     edit_text(d->reg[i], buf, sizeof buf);
-    if (!(i == 2 ? parse_isar(d, buf, &v) : parse_hexish(d, buf, &v)))
-        toast(d, i == 2 ? "Not a number (octal, or an expression)" : "Not a number (hex, or an expression)");
+    if (!parse_hexish(d, buf, &v))
+        toast(d, "Not a number (hex, or an expression)");
     else if (!osidebug_is_stopped(d->dbg))
         toast(d, "Stop the machine first to change a register");
     else
@@ -1970,8 +1850,7 @@ static void on_search(debugger *d, int backward)
     r = osidebug_search_next(d->dbg, d->mem_sp, pat, n, mask, flags, from, backward, &found);
     if (r > 0) {
         char note[64];
-        if (d->mem_sp == OSI_SPACE_SCRATCH) snprintf(note, sizeof note, "Found at r%u", found);
-        else snprintf(note, sizeof note, "Found at $%0*X", d->mem_digits, found);
+        snprintf(note, sizeof note, "Found at $%0*X", d->mem_digits, found);
         set_label(d->srch_note, note);
         show_in_memory(d, d->mem_sp, found, found + (uint32_t)n - 1);
     } else {
@@ -2010,25 +1889,10 @@ static void on_mem_write(debugger *d)
         toast(d, "Type: address value [value...]");
         return;
     }
-    if (d->mem_sp == OSI_SPACE_SCRATCH)
-        snprintf(msg, sizeof msg, "Wrote %d byte%s at r%u in SCRATCH", n, n == 1 ? "" : "s", addr);
-    else
-        snprintf(msg, sizeof msg, "Wrote %d byte%s at $%0*X in %s", n, n == 1 ? "" : "s", d->mem_digits, addr,
-                 k_space_names[d->mem_sp]);
+    snprintf(msg, sizeof msg, "Wrote %d byte%s at $%0*X in %s", n, n == 1 ? "" : "s", d->mem_digits, addr,
+             k_space_names[d->mem_sp]);
     toast(d, msg);
     resync(d);
-}
-
-/* A scratchpad grid cell: the Memory tab's Poke box ready to take the register's new value. */
-static void on_scratch_pick(debugger *d, int reg)
-{
-    char text[24];
-    snprintf(text, sizeof text, "r%d ", reg);
-    SetWindowTextA(d->mem_write, text);
-    SetFocus(d->mem_write);
-    SendMessageA(d->mem_write, EM_SETSEL, (WPARAM)strlen(text), (LPARAM)strlen(text));
-    snprintf(text, sizeof text, "r%d = $%02X (o%02o)", reg, d->cpu.r[reg & 63], d->cpu.r[reg & 63]);
-    set_label(d->srch_note, text);
 }
 
 static void on_jump(debugger *d)
@@ -2068,37 +1932,33 @@ static void on_bp_remove(debugger *d)
 
 static void on_bp_add(debugger *d)
 {
-    static const uint32_t limits[NSPACES] = { 0x10000u, 64u, 8192u, 0u, 256u };
     char a[64], b[64], cond[256], err[160];
     uint32_t start, end, lo, hi;
-    int sel, id, space;
+    int sel, id;
     edit_text(d->bp_start, a, sizeof a);
     edit_text(d->bp_end, b, sizeof b);
     edit_text(d->bp_cond, cond, sizeof cond);
     sel = (int)SendMessageA(d->bp_type, CB_GETCURSEL, 0, 0);
     if (sel < 0 || sel >= NBPTYPES) sel = 0;
-    space = k_bp_spaces[sel];
-    if (!parse_in_space(d, space, a, &lo, &hi, err, sizeof err)) {
+    if (!parse_in_space(d, OSI_SPACE_CPU, a, &lo, &hi, err, sizeof err)) {
         set_label(d->bp_msg, err);
         return;
     }
     start = lo;
     end = hi;
     if (strip(b)[0]) {
-        if (!parse_in_space(d, space, b, &lo, &hi, err, sizeof err)) {
+        if (!parse_in_space(d, OSI_SPACE_CPU, b, &lo, &hi, err, sizeof err)) {
             set_label(d->bp_msg, err);
             return;
         }
         end = lo;
     }
     if (end < start) end = start;
-    if (end >= limits[space]) {
-        set_label(d->bp_msg, space == OSI_SPACE_IO ? "A port is 0-255"
-                             : space == OSI_SPACE_VRAM ? "A VRAM cell is row 0-63, column 0-127"
-                             : space == OSI_SPACE_SCRATCH ? "A scratchpad register is r0-r63" : "That is past the end of the space");
+    if (end >= 0x10000u) {
+        set_label(d->bp_msg, "That is past the end of the CPU's 64K");
         return;
     }
-    id = osidebug_breakpoint_add(d->dbg, k_bp_type_ids[sel], space, (uint16_t)start, (uint16_t)end, strip(cond));
+    id = osidebug_breakpoint_add(d->dbg, k_bp_type_ids[sel], (uint16_t)start, (uint16_t)end, strip(cond));
     if (id < 0) {
         set_label(d->bp_msg, "The condition does not parse");
         return;
@@ -2110,22 +1970,10 @@ static void on_bp_add(debugger *d)
     resync(d);
 }
 
-/* The type decides what the boxes take. */
+/* The type decides what the boxes say. */
 static void on_bp_type(debugger *d)
 {
-    const int sel = (int)SendMessageA(d->bp_type, CB_GETCURSEL, 0, 0);
-    const int space = sel >= 0 && sel < NBPTYPES ? k_bp_spaces[sel] : OSI_SPACE_PROG;
-    const wchar_t *first = L"0802 / label", *last = L"(end)";
-    if (space == OSI_SPACE_IO) {
-        first = L"port (hex) / name";
-        last = L"(last port)";
-    } else if (space == OSI_SPACE_VRAM) {
-        first = L"row,col (12,40)";
-        last = L"(row,col to)";
-    } else if (space == OSI_SPACE_SCRATCH) {
-        first = L"r59 / 59 / j";
-        last = L"(last register)";
-    }
+    const wchar_t *first = L"FF00 / label", *last = L"(end)";
     SendMessageW(d->bp_start, EM_SETCUEBANNER, TRUE, (LPARAM)first);
     SendMessageW(d->bp_end, EM_SETCUEBANNER, TRUE, (LPARAM)last);
 }
@@ -2155,7 +2003,7 @@ static void on_symbols(debugger *d)
 {
     char path[MAX_PATH], msg[512];
     if (!pick_file(d, 0, "Load symbols",
-                   "Symbol files (*.sym;*.map;*.noi;*.txt)\0*.sym;*.map;*.noi;*.txt\0All files\0*.*\0\0",
+                   "Symbol files (*.lbl;*.map;*.sym;*.txt)\0*.lbl;*.map;*.sym;*.txt\0All files\0*.*\0\0",
                    path, sizeof path))
         return;
     msg[0] = '\0';
@@ -2194,7 +2042,7 @@ static void on_break_at(debugger *d)
         return;
     }
     if (!osidebug_breakpoint_check(d->dbg, (uint16_t)address))
-        osidebug_breakpoint_add(d->dbg, OSIDEBUG_BP_EXEC, OSI_SPACE_PROG, (uint16_t)address, (uint16_t)address, "");
+        osidebug_breakpoint_add(d->dbg, OSIDEBUG_BP_EXEC, (uint16_t)address, (uint16_t)address, "");
     snprintf(msg, sizeof msg, "Breakpoint at $%04X", address);
     SetWindowTextA(d->break_at, "");
     toast(d, msg);
@@ -2207,7 +2055,7 @@ static void on_break_at(debugger *d)
 static void on_symbol_activate(debugger *d)
 {
     const int row = (int)SendMessageA(d->sym_list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
-    char address_text[32] = "", name[96] = "", kind[32] = "", text[160];
+    char address_text[32] = "", text[160];
     LVITEMA item;
     if (row < 0 || row >= d->sym_shown) return;
     memset(&item, 0, sizeof item);
@@ -2215,19 +2063,6 @@ static void on_symbol_activate(debugger *d)
     item.pszText = address_text;
     item.cchTextMax = (int)sizeof address_text;
     SendMessageA(d->sym_list, LVM_GETITEMTEXTA, (WPARAM)row, (LPARAM)&item);
-    item.iSubItem = 1;
-    item.pszText = name;
-    item.cchTextMax = (int)sizeof name;
-    SendMessageA(d->sym_list, LVM_GETITEMTEXTA, (WPARAM)row, (LPARAM)&item);
-    item.iSubItem = 2;
-    item.pszText = kind;
-    item.cchTextMax = (int)sizeof kind;
-    SendMessageA(d->sym_list, LVM_GETITEMTEXTA, (WPARAM)row, (LPARAM)&item);
-    if (strcmp(kind, "port") == 0) {
-        snprintf(text, sizeof text, "%s is port $%s", name, address_text);
-        toast(d, text);
-        return;
-    }
     snprintf(text, sizeof text, "$%s", address_text);
     goto_tab(d, TAB_DISASM);
     SetWindowTextA(d->jump, text);
@@ -2264,7 +2099,7 @@ static void save_menu(debugger *d)
 static int watch_space_chosen(debugger *d)
 {
     const int sel = (int)SendMessageA(d->wt_space, CB_GETCURSEL, 0, 0);
-    return sel >= 0 && sel < NSPACES ? sel : OSI_SPACE_PROG;
+    return sel >= 0 && sel < NSPACES ? sel : OSI_SPACE_CPU;
 }
 
 static void on_watch_add(debugger *d)
@@ -2320,20 +2155,23 @@ static void on_watch_memory(debugger *d)
 }
 
 /* A write breakpoint over a range of a space that stops only when the value
- * changes. */
+ * changes. The breakpoint is on CPU addresses: the screen, colour memory and
+ * card RAM spaces map to where the CPU sees them. */
 static int break_on_change(debugger *d, int space, uint32_t lo, uint32_t hi, char *err, int errsz)
 {
-    int type, id;
+    int id;
+    uint32_t base = 0;
     switch (space) {
-    case OSI_SPACE_PROG: type = OSIDEBUG_BP_WRITE; break;
-    case OSI_SPACE_IO: type = OSIDEBUG_BP_OUT; break;
-    case OSI_SPACE_VRAM: type = OSIDEBUG_BP_VRAM; break;
-    case OSI_SPACE_SCRATCH: type = OSIDEBUG_BP_SCRATCH; break;
-    default:
-        snprintf(err, (size_t)errsz, "The cartridge's memory has no write breakpoint");
+    case OSI_SPACE_CPU: base = 0; break;
+    case OSI_SPACE_VRAM: base = 0xD000; break;
+    case OSI_SPACE_COLOR: base = 0xD400; break;
+    default: base = 0x2000; break;
+    }
+    if (base + hi > 0xFFFFu) {
+        snprintf(err, (size_t)errsz, "That range is past the end of the CPU's 64K");
         return -1;
     }
-    id = osidebug_breakpoint_add(d->dbg, type, space, (uint16_t)lo, (uint16_t)hi, "value != old");
+    id = osidebug_breakpoint_add(d->dbg, OSIDEBUG_BP_WRITE, (uint16_t)(base + lo), (uint16_t)(base + hi), "value != old");
     if (id < 0) snprintf(err, (size_t)errsz, "That breakpoint could not be set");
     return id;
 }
@@ -2736,18 +2574,18 @@ static void build_controls(debugger *d)
         d->chk[i] = checkbox(d, k_chk_names[i], IDC_CHK0 + i);
         ShowWindow(d->chk[i], SW_SHOW);
     }
-    d->kdepth = label(d, "", d->ui, SS_LEFT | SS_ENDELLIPSIS);
+    d->flags = child(d, "STATIC", "", SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, IDC_LABEL_FIRST + d->nlabels++, d->mono);
     d->beam = label(d, "", d->ui, SS_LEFT | SS_ENDELLIPSIS);
-    ShowWindow(d->kdepth, SW_SHOW);
+    ShowWindow(d->flags, SW_SHOW);
     ShowWindow(d->beam, SW_SHOW);
 
     /* Console */
     begin_page(d, TAB_CONSOLE);
     d->con_out = view(d, IDC_CON_OUT, 0);
-    SetWindowTextA(d->con_out, "Channel F debugger console. Type 'help' for every command; Tab completes, Up/Down "
+    SetWindowTextA(d->con_out, "Challenger 1P debugger console. Type 'help' for every command; Tab completes, Up/Down "
                                "recall. Numbers are decimal; $ (or 0x) for hex, o17 for octal.\r\n");
     d->con_prompt = child(d, "STATIC", ">", SS_LEFT, IDC_CON_PROMPT, d->mono);
-    d->con_in = field(d, IDC_CON_IN, L"help, step, over, break $0802, bpw $8010, bpv 12,40, mem scratch, disasm, regs, ...");
+    d->con_in = field(d, IDC_CON_IN, L"help, step, over, break $FF00, bpw $D085, mem cpu $D000, disasm, regs, keys, card, ...");
 
     /* Disassembly. Follow PC is a toggle button: the accent while it is on. */
     begin_page(d, TAB_DISASM);
@@ -2755,36 +2593,30 @@ static void build_controls(debugger *d)
                          d->ui);
     SendMessageA(d->follow_pc, BM_SETCHECK, BST_CHECKED, 0);
     d->jump_label = dim_label(d, "Jump to", SS_LEFT);
-    d->jump = field(d, IDC_JUMP, L"0802 or a label");
+    d->jump = field(d, IDC_JUMP, L"FF00 or a label");
     d->disasm_hint = dim_label(d, "Click a line to select it (Run to Cursor); click the gutter, double-click or "
                                   "press F9 for a breakpoint; scroll to browse",
                                SS_LEFT | SS_ENDELLIPSIS);
     d->disasm = CreateWindowExA(WS_EX_CLIENTEDGE, DISASM_CLASS, "", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10,
                                 d->pg[TAB_DISASM], (HMENU)(INT_PTR)IDC_DISASM, inst, NULL);
 
-    /* Memory: the space selector, the dump (and the scratchpad grid), Go to, Poke, and the search bar */
+    /* Memory: the space selector, the dump, Go to, Poke, and the search bar */
     begin_page(d, TAB_MEMORY);
     d->mem_title = label(d, k_space_titles[0], d->ui_bold, SS_LEFT);
     d->mem_space = child(d, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_MEM_SPACE, d->ui);
     for (i = 0; i < NSPACES; i++) SendMessageA(d->mem_space, CB_ADDSTRING, 0, (LPARAM)k_space_names[i]);
     SendMessageA(d->mem_space, CB_SETCURSEL, 0, 0);
-    d->scratch = dbg_scratch_create(d->pg[TAB_MEMORY], IDC_SCRATCH);
-    ShowWindow(d->scratch, SW_HIDE);
-    d->kstack_head = label(d, "BIOS K stack", d->ui_bold, SS_LEFT);
-    ShowWindow(d->kstack_head, SW_HIDE);
-    d->kstack = view(d, IDC_KSTACK, 0);
-    ShowWindow(d->kstack, SW_HIDE);
     d->mem_view = CreateWindowExA(WS_EX_CLIENTEDGE, MEMVIEW_CLASS, "", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP, 0, 0,
                                   10, 10, d->pg[TAB_MEMORY], (HMENU)(INT_PTR)IDC_MEM_VIEW, inst, NULL);
     d->goto_label = dim_label(d, "Go to", SS_LEFT);
-    d->mem_goto = field(d, IDC_MEM_GOTO, L"0802 / label / lo-hi / expression");
+    d->mem_goto = field(d, IDC_MEM_GOTO, L"FF00 / label / lo-hi / expression");
     d->write_label = dim_label(d, "Poke", SS_LEFT);
-    d->mem_write = field(d, IDC_MEM_WRITE, L"0810 3F 00 (address, hex bytes)");
+    d->mem_write = field(d, IDC_MEM_WRITE, L"0010 3F 00 (address, hex bytes)");
     d->srch_kind = child(d, "COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_SRCH_KIND, d->ui);
     SendMessageA(d->srch_kind, CB_ADDSTRING, 0, (LPARAM)"Hex");
     SendMessageA(d->srch_kind, CB_ADDSTRING, 0, (LPARAM)"Text");
     SendMessageA(d->srch_kind, CB_SETCURSEL, 0, 0);
-    d->srch_entry = field(d, IDC_SRCH_ENTRY, L"3F 00 (hex bytes) or text");
+    d->srch_entry = field(d, IDC_SRCH_ENTRY, L"A9 00 (hex bytes) or text");
     d->srch_next = button(d, "Find Next", IDC_SRCH_NEXT);
     d->srch_prev = button(d, "Find Previous", IDC_SRCH_PREV);
     d->srch_note = dim_label(d, "", SS_LEFT | SS_ENDELLIPSIS);
@@ -2818,7 +2650,7 @@ static void build_controls(debugger *d)
     SendMessageA(d->bp_type, CB_SETCURSEL, 0, 0);
     d->bp_start = field(d, IDC_BP_START, NULL);
     d->bp_end = field(d, IDC_BP_END, NULL);
-    d->bp_cond = field(d, IDC_BP_COND, L"condition, e.g. value != old  (value, old, addr, a, isar, ...)");
+    d->bp_cond = field(d, IDC_BP_COND, L"condition, e.g. value != old  (value, old, addr, a, x, y, ...)");
     d->bp_add = button(d, "Add", IDC_BP_ADD);
     d->bp_msg = label(d, "", d->ui, SS_LEFT | SS_ENDELLIPSIS);
     on_bp_type(d);
@@ -2838,17 +2670,13 @@ static void build_controls(debugger *d)
                           WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, IDC_WT_LIST, d->mono);
     d->wt_msg = label(d, "", d->ui, SS_LEFT | SS_ENDELLIPSIS);
 
-    /* Cart & I/O: the cartridge, its mailbox page, the controllers, the ports and the logs */
-    begin_page(d, TAB_CART);
-    d->cart_text = view(d, IDC_CART_TEXT, WS_HSCROLL);
-    d->cart_mailbox_label = dim_label(d, "Mailbox page $F800-$FFFF (FujiNet cartridge)", SS_LEFT);
-    d->cart_mailbox = view(d, IDC_CART_MAILBOX, WS_HSCROLL);
-    d->lamps = dbg_lamps_create(d->pg[TAB_CART], IDC_LAMPS);
-    d->ports_label = dim_label(d, "Ports 0, 1, 4, 5 (the output latches), and the 2102 RAM latch", SS_LEFT);
-    d->ports_text = view(d, IDC_CART_PORTS, WS_HSCROLL);
-    d->cart_ev_label = dim_label(d, "Cartridge events", SS_LEFT);
-    d->cart_events = view(d, IDC_CART_EVENTS, WS_HSCROLL);
-    d->io_log_label = dim_label(d, "Port accesses (OUTS / OUT / INS / IN)", SS_LEFT);
+    /* Card & I/O: the card, the keyboard matrix, the registers and the log */
+    begin_page(d, TAB_CARD);
+    d->card_text = view(d, IDC_CARD_TEXT, WS_HSCROLL);
+    d->matrix = dbg_matrix_create(d->pg[TAB_CARD], IDC_MATRIX);
+    d->ports_label = dim_label(d, "$D800, $DF00 (select, reads), the cassette ACIA and the 630's tone", SS_LEFT);
+    d->ports_text = view(d, IDC_CARD_PORTS, WS_HSCROLL);
+    d->io_log_label = dim_label(d, "I/O accesses ($C000-$C2FF, $D800, $DF00, $F000, $F7C0, $F7E0)", SS_LEFT);
     d->io_log = view(d, IDC_IO_LOG, WS_HSCROLL);
 
     /* Trace (0) and History (1) */
@@ -2861,7 +2689,7 @@ static void build_controls(debugger *d)
         SendMessageA(d->h_filter[i], CB_ADDSTRING, 0, (LPARAM)"Branches");
         SendMessageA(d->h_filter[i], CB_ADDSTRING, 0, (LPARAM)"Range");
         SendMessageA(d->h_filter[i], CB_SETCURSEL, 0, 0);
-        d->h_range[i] = field(d, IDC_H_RANGE0 + i, L"0000-3FFF or a label");
+        d->h_range[i] = field(d, IDC_H_RANGE0 + i, L"D000-D3FF or a label");
         EnableWindow(d->h_range[i], FALSE);
         d->h_note[i] = dim_label(d, "recording off", SS_LEFT | SS_ENDELLIPSIS);
         d->h_text[i] = view(d, IDC_H_TEXT0 + i, WS_HSCROLL);
@@ -2871,12 +2699,12 @@ static void build_controls(debugger *d)
     begin_page(d, TAB_VIDEO);
     d->video = dbg_video_create(d->pg[TAB_VIDEO], d->dbg, d->ui, d->mono, d->dpi);
 
-    /* Sound: the beeper */
+    /* Sound: the DAC and the 630's tone */
     begin_page(d, TAB_SOUND);
     d->sound_text = view(d, IDC_SOUND_TEXT, WS_HSCROLL);
     d->sound_level = child(d, PROGRESS_CLASSA, "", PBS_SMOOTH, IDC_SOUND_LEVEL, d->ui);
-    SendMessageA(d->sound_level, PBM_SETRANGE32, 0, 32767);
-    d->sound_log_label = dim_label(d, "Sound-mode changes (port 5 bits 7-6), newest last", SS_LEFT);
+    SendMessageA(d->sound_level, PBM_SETRANGE32, 0, 255);
+    d->sound_log_label = dim_label(d, "Writes to $DF00, $D800, $F7C0 and $F7E0, newest last", SS_LEFT);
     d->sound_log = view(d, IDC_SOUND_LOG, WS_HSCROLL);
 
     /* Symbols: a filter over the table, a row opens the Disassembly there */
@@ -2888,11 +2716,11 @@ static void build_controls(debugger *d)
                            WS_TABSTOP | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL, IDC_SYM_LIST, d->mono);
     SendMessageA(d->sym_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT);
     {
-        static const char *const symbol_columns[3] = { "Address", "Name", "Kind" };
+        static const char *const symbol_columns[2] = { "Address", "Name" };
         LVCOLUMNA symbol_column;
         memset(&symbol_column, 0, sizeof symbol_column);
         symbol_column.mask = LVCF_TEXT | LVCF_WIDTH;
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < 2; i++) {
             symbol_column.pszText = (char *)symbol_columns[i];
             symbol_column.cx = S(d, i == 1 ? 360 : 80);
             SendMessageA(d->sym_list, LVM_INSERTCOLUMNA, (WPARAM)i, (LPARAM)&symbol_column);
@@ -2902,11 +2730,11 @@ static void build_controls(debugger *d)
 
     /* FujiNet: the note and the log are UTF-8 (see wide_view_text) */
     begin_page(d, TAB_FUJINET);
-    d->fuji_title = label(d, "FujiBus packets over BoIP", d->ui_bold, SS_LEFT);
+    d->fuji_title = label(d, "FujiBus packets over the card's link", d->ui_bold, SS_LEFT);
     d->fuji_note = dim_label(d, "", SS_LEFT | SS_ENDELLIPSIS);
     d->fuji_clear = button(d, "Clear", IDC_FUJI_CLEAR);
     d->fuji_text = view(d, IDC_FUJI_TEXT, WS_HSCROLL);
-    d->fuji_state_title = label(d, "BoIP link", d->ui_bold, SS_LEFT);
+    d->fuji_state_title = label(d, "Card link", d->ui_bold, SS_LEFT);
     d->fuji_state = view(d, IDC_FUJI_STATE, WS_HSCROLL);
     d->new_parent = NULL;
 }
@@ -2914,7 +2742,7 @@ static void build_controls(debugger *d)
 /* Help's contexts (data/help/help.md), one per tab */
 static const char *const k_tab_contexts[TAB_COUNT] = {
     "debugger/console", "debugger/disassembly", "debugger/memory", "debugger/breakpoints", "debugger/watches",
-    "debugger/cart", "debugger/trace", "debugger/history", "debugger/video", "debugger/sound",
+    "debugger/card", "debugger/trace", "debugger/history", "debugger/video", "debugger/sound",
     "debugger/symbols", "debugger/fujinet",
 };
 
@@ -2975,20 +2803,11 @@ static void layout_page(debugger *d, int page, int pw, int ph)
         break;
 
     case TAB_MEMORY: {
-        /* the space and its title, the scratchpad grid and K stack (SCRATCH), the dump, then Go to / Poke,
-         * then the search bar */
+        /* the space and its title, the dump, then Go to / Poke, then the search bar */
         const int row2 = py + ph - eh, row1 = row2 - eh - S(d, 8);
         int top = py + eh + S(d, 4);
         place(d->mem_space, px, py, S(d, 100), S(d, 200));
         place(d->mem_title, px + S(d, 112), py + (eh - lh) / 2, pw - S(d, 112), lh);
-        if (d->mem_sp == OSI_SPACE_SCRATCH) {
-            int gw, gh;
-            dbg_scratch_size(d->mono_w, d->mono_h, d->dpi, &gw, &gh);
-            place(d->scratch, px, top, gw, gh);
-            place(d->kstack_head, px + gw + S(d, 16), top, S(d, 300), lh);
-            place(d->kstack, px + gw + S(d, 16), top + lh + S(d, 4), S(d, 300), gh - lh - S(d, 4));
-            top += gh + S(d, 6);
-        }
         place(d->mem_view, px, top, pw, row1 - S(d, 6) - top);
         y = row1 + (eh - lh) / 2;
         x = px;
@@ -3074,24 +2893,20 @@ static void layout_page(debugger *d, int page, int pw, int ph)
         break;
     }
 
-    case TAB_CART: {
-        /* the cartridge's state and its mailbox page left; the controllers, the ports and the two logs right */
-        const int lw = pw * 46 / 100, rx = px + lw + S(d, 12), rw = pw - lw - S(d, 12);
-        const int text_h = ph * 55 / 100, half = (rw - gap) / 2;
-        int lamps_w, lamps_h, ports_h = d->mono_h * 8 + S(d, 10), ry = py;
-        place(d->cart_text, px, py, lw, text_h);
-        place(d->cart_mailbox_label, px, py + text_h + S(d, 6), lw, lh);
-        place(d->cart_mailbox, px, py + text_h + S(d, 10) + lh, lw, ph - text_h - S(d, 10) - lh);
-        dbg_lamps_size(d->mono_w, d->mono_h, d->dpi, &lamps_w, &lamps_h);
-        place(d->lamps, rx, ry, rw < lamps_w ? rw : lamps_w, lamps_h);
-        ry += lamps_h + S(d, 8);
+    case TAB_CARD: {
+        /* the card's state and the memory map left; the keyboard matrix, the registers and the log right */
+        const int lw = pw * 44 / 100, rx = px + lw + S(d, 12), rw = pw - lw - S(d, 12);
+        int mw, mh, ry = py;
+        const int ports_h = d->mono_h * 9 + S(d, 10);
+        place(d->card_text, px, py, lw, ph);
+        dbg_matrix_size(d->mono_w, d->mono_h, d->dpi, &mw, &mh);
+        place(d->matrix, rx, ry, rw < mw ? rw : mw, mh);
+        ry += mh + S(d, 8);
         place(d->ports_label, rx, ry, rw, lh);
         place(d->ports_text, rx, ry + lh + S(d, 4), rw, ports_h);
         ry += lh + S(d, 8) + ports_h;
-        place(d->cart_ev_label, rx, ry, half, lh);
-        place(d->cart_events, rx, ry + lh + S(d, 4), half, py + ph - (ry + lh + S(d, 4)));
-        place(d->io_log_label, rx + half + gap, ry, half, lh);
-        place(d->io_log, rx + half + gap, ry + lh + S(d, 4), half, py + ph - (ry + lh + S(d, 4)));
+        place(d->io_log_label, rx, ry, rw, lh);
+        place(d->io_log, rx, ry + lh + S(d, 4), rw, py + ph - (ry + lh + S(d, 4)));
         break;
     }
 
@@ -3119,7 +2934,7 @@ static void layout_page(debugger *d, int page, int pw, int ph)
         break;
 
     case TAB_SOUND: {
-        const int text_h = d->mono_h * 9 + S(d, 10);
+        const int text_h = d->mono_h * 7 + S(d, 10);
         place(d->sound_text, px, py, pw, text_h);
         place(d->sound_level, px, py + text_h + S(d, 8), pw, S(d, 20));
         place(d->sound_log_label, px, py + text_h + S(d, 36), pw, lh);
@@ -3155,13 +2970,12 @@ static void layout_page(debugger *d, int page, int pw, int ph)
     (void)i;
 }
 
-/* The registers strip: A W ISAR PC0 PC1 DC0 DC1 (one line, or two when
- * narrow), then the flags, the K stack depth and the beam. Returns its
- * height. */
+/* The registers strip: A X Y S P PC (one line, or two when narrow), then the
+ * flag boxes, P as letters and the beam. Returns its height. */
 static int strip_height(debugger *d, int width, int *rows)
 {
     const int eh = S(d, 24), gap = S(d, 6);
-    const int lw = text_w(d, d->ui, "ISAR") + S(d, 4), rw = d->mono_w * 5 + S(d, 10);
+    const int lw = text_w(d, d->ui, "PC") + S(d, 4), rw = d->mono_w * 5 + S(d, 10);
     const int cell = lw + S(d, 4) + rw + S(d, 8);
     int per_row = (width + S(d, 8)) / cell;
     if (per_row < 1) per_row = 1;
@@ -3172,7 +2986,7 @@ static int strip_height(debugger *d, int width, int *rows)
 static void layout_strip(debugger *d, int x0, int y0, int width)
 {
     const int eh = S(d, 24), gap = S(d, 6), lh = S(d, 18);
-    const int lw = text_w(d, d->ui, "ISAR") + S(d, 4), rw = d->mono_w * 5 + S(d, 10);
+    const int lw = text_w(d, d->ui, "PC") + S(d, 4), rw = d->mono_w * 5 + S(d, 10);
     const int cell = lw + S(d, 4) + rw + S(d, 8);
     int rows, per_row, i, x, y;
     strip_height(d, width, &rows);
@@ -3193,8 +3007,8 @@ static void layout_strip(debugger *d, int x0, int y0, int width)
         x += w + S(d, 6);
     }
     {
-        const int kw = text_w(d, d->ui, "K depth 10  (r59 = 58)") + S(d, 12);
-        place(d->kdepth, x + S(d, 16), y + (S(d, 22) - lh) / 2, kw, lh);
+        const int kw = d->mono_w * 40 + S(d, 12);
+        place(d->flags, x + S(d, 16), y + (S(d, 22) - lh) / 2, kw, lh);
         x += S(d, 16) + kw;
     }
     place(d->beam, x + S(d, 8), y + (S(d, 22) - lh) / 2, x0 + width - x - S(d, 8), lh);
@@ -3358,7 +3172,7 @@ static void pop_out(debugger *d, int page)
     for (i = idx; i < d->ntabs - 1; i++) d->tab_page[i] = d->tab_page[i + 1];
     d->ntabs--;
 
-    snprintf(title, sizeof title, "Channel F Debugger - %s", k_tabs[page].label);
+    snprintf(title, sizeof title, "FujiNet Go OSI Debugger - %s", k_tabs[page].label);
     pop = CreateWindowExA(0, POP_CLASS, title, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
                           S(d, 900), S(d, 620), d->hwnd, NULL, inst, NULL);
     SetWindowLongPtrA(pop, GWLP_USERDATA, page);
@@ -3383,7 +3197,6 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     HWND main = (HWND)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
     switch (msg) {
-    case WM_DBG_SCRATCH_PICK:
     case WM_COMMAND:
     case WM_NOTIFY:
     case WM_DRAWITEM:
@@ -3519,7 +3332,7 @@ static LRESULT on_notify(debugger *d, NMHDR *nh)
     } else if (nh->code == (UINT)NM_DBLCLK) {
         /* an address breakpoint's row opens the disassembly there */
         const int i = bp_selected(d);
-        if (i >= 0 && !(d->bps[i].type & (OSIDEBUG_BP_IN | OSIDEBUG_BP_OUT))) {
+        if (i >= 0) {
             char a[16];
             snprintf(a, sizeof a, "$%04X", d->bps[i].start);
             goto_tab(d, TAB_DISASM);
@@ -3570,9 +3383,6 @@ static LRESULT CALLBACK dbg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_DBG_SYNC:
         resync(d);
-        return 0;
-    case WM_DBG_SCRATCH_PICK:
-        on_scratch_pick(d, (int)wp);
         return 0;
     case WM_NOTIFY:
         return on_notify(d, (NMHDR *)lp);
@@ -3732,9 +3542,7 @@ static void register_class(HINSTANCE inst, const char *name, WNDPROC proc, HBRUS
 }
 
 /* OSI_DEBUGGER_TAB: a tab number, or a tab's name or label (any case), or
- * the start of one, or of a word of a label ("memory", "map", "i/o"...). The
- * old eight-tab names still work: prompt is the console; cpu and ram are the
- * Memory tab on the scratchpad (*space), io is Cart & I/O. */
+ * the start of one, or of a word of a label ("memory", "card", "i/o"...). */
 static int tab_from_env_var(const char *var, int *space)
 {
     const char *tab = getenv(var);
@@ -3744,12 +3552,8 @@ static int tab_from_env_var(const char *var, int *space)
     int i, pass;
     if (!tab || !*tab) return -1;
     if (space) *space = -1;
-    if (_stricmp(tab, "io") == 0 || _stricmp(tab, "i/o") == 0) return TAB_CART;
+    if (_stricmp(tab, "io") == 0 || _stricmp(tab, "i/o") == 0) return TAB_CARD;
     if (_stricmp(tab, "prompt") == 0) return TAB_CONSOLE;
-    if (_stricmp(tab, "cpu") == 0 || _stricmp(tab, "ram") == 0 || _stricmp(tab, "scratch") == 0) {
-        if (space) *space = OSI_SPACE_SCRATCH;
-        return TAB_MEMORY;
-    }
     n = strtol(tab, &end, 10);
     if (end != tab && *end == '\0')
         return (n >= 0 && n < TAB_COUNT) ? (int)n : -1;
@@ -3794,18 +3598,18 @@ static void env_hooks(debugger *d)
     if ((v = getenv("OSI_MEM_SPACE")) != NULL && *v && space_from_name(v) >= 0) set_mem_space(d, space_from_name(v));
     else if (g_env_space >= 0) set_mem_space(d, g_env_space);
     if ((v = getenv("OSI_WATCH")) != NULL && *v) {
-        /* a comma-separated list; each may start prog: scratch: vram: cart: io: */
+        /* a comma-separated list; each may start cpu: vram: color: card: */
         char list[512], *item, *save = NULL;
         snprintf(list, sizeof list, "%s", v);
         for (item = strtok_s(list, ",", &save); item; item = strtok_s(NULL, ",", &save)) {
             char *colon;
-            int space = OSI_SPACE_PROG;
+            int space = OSI_SPACE_CPU;
             item = strip(item);
             colon = strchr(item, ':');
             if (colon && colon - item < 8) {
                 *colon = '\0';
                 space = space_from_name(strip(item));
-                if (space < 0) space = OSI_SPACE_PROG;
+                if (space < 0) space = OSI_SPACE_CPU;
                 item = strip(colon + 1);
             }
             if (*item) osiwatch_add(space, item);
@@ -3813,10 +3617,10 @@ static void env_hooks(debugger *d)
     }
     if ((v = getenv("OSI_WATCH_BREAK")) != NULL && *v) {
         /* a watch, and a break on change armed over it */
-        const int index = osiwatch_add(OSI_SPACE_PROG, v);
+        const int index = osiwatch_add(OSI_SPACE_CPU, v);
         uint32_t lo, hi;
         char err[96];
-        if (index >= 0 && osiwatch_range(d->dbg, index, &lo, &hi)) break_on_change(d, OSI_SPACE_PROG, lo, hi, err, sizeof err);
+        if (index >= 0 && osiwatch_range(d->dbg, index, &lo, &hi)) break_on_change(d, OSI_SPACE_CPU, lo, hi, err, sizeof err);
     }
     if ((v = getenv("OSI_MEM_GOTO")) != NULL && *v) {
         SetWindowTextA(d->mem_goto, v);
@@ -3825,15 +3629,6 @@ static void env_hooks(debugger *d)
     if ((v = getenv("OSI_HISTORY")) != NULL && *v && *v != '0') osidebug_trace_enable(d->dbg, 1);
     if ((tab = tab_from_env_var("OSI_POPOUT", NULL)) >= 0) pop_out(d, tab);
     resync(d);
-}
-
-/* Symbols beside the cartridge (<cart>.sym/.map/.noi), once, when the window
- * is first made; the engine does not look for them itself. */
-static void load_cart_symbols(debugger *d)
-{
-    char msg[512];
-    msg[0] = '\0';
-    if (osidebug_load_symbols(d->dbg, NULL, msg, sizeof msg) > 0 && msg[0]) console_output(d, msg);
 }
 
 void osi_debugger_show(HWND parent, osisession *session)
@@ -3890,7 +3685,7 @@ void osi_debugger_show(HWND parent, osisession *session)
     d->selected = -1;
     d->pc_line = -1;
     d->fuji_count = -1;
-    d->mem_sp = OSI_SPACE_PROG;
+    d->mem_sp = OSI_SPACE_CPU;
     d->mem_digits = 4;
     d->mem_size = 0x10000;
     g_dbg = d;
@@ -3905,7 +3700,7 @@ void osi_debugger_show(HWND parent, osisession *session)
         if (h > mi.rcWork.bottom - mi.rcWork.top - S(d, 40)) h = mi.rcWork.bottom - mi.rcWork.top - S(d, 40);
     }
     /* owned by the main window: over it, and gone with it */
-    d->hwnd = CreateWindowExA(0, DBG_CLASS, "Channel F Debugger", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+    d->hwnd = CreateWindowExA(0, DBG_CLASS, "FujiNet Go OSI Debugger", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                               CW_USEDEFAULT, CW_USEDEFAULT, w, h, parent, NULL, inst, NULL);
     if (!d->hwnd) {
         free(d->mem_buf);
@@ -3945,7 +3740,6 @@ void osi_debugger_show(HWND parent, osisession *session)
     SendMessageA(d->tabs, TCM_SETCURSEL, (WPARAM)d->page, 0);
     show_page(d, d->page);
     layout(d);
-    load_cart_symbols(d);
 
     ShowWindow(d->hwnd, SW_SHOW);
     if (d->page == TAB_CONSOLE) SetFocus(d->con_in);

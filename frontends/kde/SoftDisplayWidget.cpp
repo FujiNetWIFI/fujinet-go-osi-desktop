@@ -14,7 +14,7 @@
 
 SoftDisplayWidget::SoftDisplayWidget(osisession *session, QWidget *parent)
     : QWidget(parent), m_session(session), m_feed(new FrameFeed(session, this)),
-      m_scratch(OSISESSION_FB_WIDTH, OSISESSION_FB_HEIGHT, QImage::Format_RGB32)
+      m_scratch(384, 192, QImage::Format_RGB32)
 {
     m_scratch.fill(0);
     /* a quarter of the default 4:3 picture */
@@ -63,6 +63,14 @@ bool SoftDisplayWidget::eventFilter(QObject *watched, QEvent *e)
 
 void SoftDisplayWidget::onFrame()
 {
+    int fw = 0, fh = 0;
+    osisession_frame_size(m_session, &fw, &fh);
+    if (fw <= 0 || fh <= 0) return;
+    if (fw != m_scratch.width() || fh != m_scratch.height()) {
+        m_scratch = QImage(fw, fh, QImage::Format_RGB32);
+        m_scratch.fill(0);
+        m_serial = 0;
+    }
     if (!osisession_copy_frame(m_session, reinterpret_cast<uint32_t *>(m_scratch.bits()),
                                    &m_serial))
         return;
@@ -71,7 +79,7 @@ void SoftDisplayWidget::onFrame()
     m_image = m_scratch;
     m_image.detach();
     quint32 *px = reinterpret_cast<quint32 *>(m_image.bits());
-    const size_t n = (size_t)OSISESSION_FB_WIDTH * OSISESSION_FB_HEIGHT;
+    const size_t n = (size_t)fw * fh;
     for (size_t i = 0; i < n; i++)
         px[i] |= 0xFF000000u;
     m_haveFrame = true;

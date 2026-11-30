@@ -2,9 +2,10 @@
  * SettingsDialog -- see SettingsDialog.h.
  *
  * Pages, as the Help describes them: Machine, Display & Audio, Input,
- * FujiNet, ROMs. The settings keys are the session's (the shared
- * settings.ini): machine bios aspect smooth enable_audio volume
- * enable_gamepad right_stick enable_fujinet fujinet_external
+ * FujiNet. The settings keys are the session's (the shared settings.ini):
+ * machine ram_kb cpu_fast basic_fixed has630 series1_dac card card_ram
+ * card_floppy boot_fujinet display_area phosphor aspect smooth enable_audio
+ * volume key_mode enable_gamepad enable_fujinet fujinet_external
  * fujinet_external_addr, and the bindings.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
@@ -32,20 +33,20 @@
 #include <QScrollArea>
 #include <QShortcut>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <cstring>
+#include <string>
 #include <vector>
 
 #include "KeyForward.h"
 #include "help/HelpWindow.h"
 
 namespace {
-
-const char *const kRomFilter =
-    "BIOS images and ROM sets (*.zip *.rom *.bin *.ZIP *.ROM *.BIN);;All files (*)";
 
 QString local(const char *s) { return QString::fromUtf8(s ? s : ""); }
 
@@ -78,33 +79,33 @@ QWidget *scrolled(QWidget *page)
 
 /* What needs a power cycle to take effect. */
 struct RestartState {
-    int machine, bios, fujinet, external, audio, gamepad;
+    int vals[16];
     QString addr;
     bool operator==(const RestartState &o) const
     {
-        return machine == o.machine && bios == o.bios && fujinet == o.fujinet && external == o.external
-               && audio == o.audio && gamepad == o.gamepad && addr == o.addr;
+        for (int i = 0; i < 16; ++i)
+            if (vals[i] != o.vals[i]) return false;
+        return addr == o.addr;
     }
 };
 
 RestartState restartState(osisession *s)
 {
-    return { osisession_get_int(s, "machine", OSI_MACHINE_OSI),
-             osisession_get_int(s, "bios", OSI_BIOS_AUTO),
-             osisession_get_int(s, "enable_fujinet", 1),
-             osisession_get_int(s, "fujinet_external", 0),
-             osisession_get_int(s, "enable_audio", 1),
-             osisession_get_int(s, "enable_gamepad", 1),
-             local(osisession_get_str(s, "fujinet_external_addr", "")) };
+    osisession_start_opts o;
+    osisession_default_opts(s, &o);
+    RestartState r = { { o.machine, o.ram_kb, o.cpu_fast, o.basic_fixed, o.has630, o.series1_dac, o.area,
+                         o.phosphor, o.card, o.card_ram, o.card_floppy, o.boot_fujinet, o.enable_fujinet,
+                         o.external_fujinet, o.enable_audio, o.enable_gamepad },
+                       local(osisession_get_str(s, "fujinet_external_addr", "")) };
+    return r;
 }
 
-/* The Help topic of each page (osihelp contexts), by tab index. */
-const char *const kPageContext[] = { "prefs/Machine", "prefs/Display", "prefs/Input", "prefs/FujiNet", "prefs/ROMs" };
+const char *const kPageContext[] = { "prefs/Machine", "prefs/Display", "prefs/Input", "prefs/FujiNet" };
 
 class PrefsDialog : public QDialog {
 public:
     PrefsDialog(QWidget *parent, osisession *session);
-    bool restartNeeded() const { return m_imported || !(m_start == restartState(m_s)); }
+    bool restartNeeded() const { return !(m_start == restartState(m_s)); }
 
 protected:
     /* Closing with the external FujiNet switched on and an address that is
@@ -139,30 +140,28 @@ private:
     QWidget *displayPage();
     QWidget *inputPage();
     QWidget *fujinetPage();
-    QWidget *romsPage();
-    void refreshMachineNotes();
+    void syncMachineRows();
     void rebuildPads();
-    void refreshRoms();
-    void importRomsAndRefresh(bool folder);
     void fillControls();
     void arm(int target);
     void disarm(const QString &hint);
     void keyForControl(QKeyEvent *e);
     void pollPad();
+    QCheckBox *machineCheck(const QString &text, const QString &tip, const char *key);
 
     osisession *m_s;
     RestartState m_start;
-    bool m_imported = false;
 
-    QComboBox *m_machine = nullptr, *m_bios = nullptr;
-    QLabel *m_machineNote = nullptr, *m_biosNote = nullptr;
+    QComboBox *m_machine = nullptr;
+    QCheckBox *m_has630 = nullptr, *m_dac = nullptr, *m_card = nullptr;
+    std::vector<QWidget *> m_cardRows;
     QFormLayout *m_padForm = nullptr;
     std::vector<QWidget *> m_padRows;
     unsigned m_padGen = 0;
     QCheckBox *m_external = nullptr;
     QLineEdit *m_addr = nullptr;
-    std::vector<QLabel *> m_romState;
     QTableWidget *m_controls = nullptr;
+    std::vector<int> m_rowTarget;      /* the target of each table row */
     QLabel *m_hint = nullptr;
     QTimer m_padTimer;
     int m_armed = -1;                  /* the target waiting for a key or pad button */
@@ -179,11 +178,10 @@ PrefsDialog::PrefsDialog(QWidget *parent, osisession *session)
     tabs->addTab(scrolled(displayPage()), QStringLiteral("Display && Audio"));
     tabs->addTab(scrolled(inputPage()), QStringLiteral("Input"));
     tabs->addTab(scrolled(fujinetPage()), QStringLiteral("FujiNet"));
-    tabs->addTab(scrolled(romsPage()), QStringLiteral("ROMs"));
     outer->addWidget(tabs, 1);
     outer->addWidget(note(QStringLiteral("The picture, the volume and the controls apply as you change them; the "
-                                         "machine, BIOS, audio, gamepad and FujiNet options take effect by "
-                                         "power-cycling the console when this window closes.")));
+                                         "machine, display area, audio, gamepad and FujiNet options take effect by "
+                                         "power-cycling the Challenger when this window closes.")));
 
     /* Help, F1 and Ctrl+Shift+H (the app's shortcuts don't reach a modal
      * dialog) open the page's own */
@@ -199,76 +197,151 @@ PrefsDialog::PrefsDialog(QWidget *parent, osisession *session)
         new QShortcut(QKeySequence(QString::fromLatin1(key)), this, [this] { osiHelpFor(this); });
     outer->addWidget(buttons);
 
-    refreshMachineNotes();
-    refreshRoms();
+    syncMachineRows();
     connect(&m_padTimer, &QTimer::timeout, this, [this] { pollPad(); });
 }
 
 /* ---- Machine --------------------------------------------------------------- */
 
+/* A checkbox bound to a settings key, read through the session's defaults. */
+QCheckBox *PrefsDialog::machineCheck(const QString &text, const QString &tip, const char *key)
+{
+    osisession_start_opts o;
+    osisession_default_opts(m_s, &o);
+    int v = 0;
+    if (!strcmp(key, "cpu_fast")) v = o.cpu_fast;
+    else if (!strcmp(key, "basic_fixed")) v = o.basic_fixed;
+    else if (!strcmp(key, "has630")) v = o.has630;
+    else if (!strcmp(key, "series1_dac")) v = o.series1_dac;
+    else if (!strcmp(key, "card")) v = o.card;
+    else if (!strcmp(key, "card_ram")) v = o.card_ram;
+    else if (!strcmp(key, "card_floppy")) v = o.card_floppy;
+    else if (!strcmp(key, "boot_fujinet")) v = o.boot_fujinet;
+    auto *b = new QCheckBox(text);
+    b->setToolTip(tip);
+    b->setChecked(v != 0);
+    const std::string k = key;
+    connect(b, &QCheckBox::toggled, this, [this, k](bool on) {
+        osisession_set_int(m_s, k.c_str(), on ? 1 : 0);
+        syncMachineRows();
+    });
+    return b;
+}
+
 QWidget *PrefsDialog::machinePage()
 {
+    osisession_start_opts o;
+    osisession_default_opts(m_s, &o);
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
 
     m_machine = new QComboBox;
     for (int i = 0; i < OSI_MACHINE_COUNT; ++i)
         m_machine->addItem(local(osi_machine_name(i)));
-    const int cur = osisession_get_int(m_s, "machine", OSI_MACHINE_OSI);
-    m_machine->setCurrentIndex(cur >= 0 && cur < OSI_MACHINE_COUNT ? cur : 0);
+    m_machine->setCurrentIndex(o.machine >= 0 && o.machine < OSI_MACHINE_COUNT ? o.machine : 0);
     connect(m_machine, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx < 0) return;
         osisession_set_int(m_s, "machine", idx);
-        refreshMachineNotes();
+        syncMachineRows();
     });
     form->addRow(QStringLiteral("Machine"), m_machine);
-    m_machineNote = note(QString());
-    form->addRow(m_machineNote);
 
-    m_bios = new QComboBox;
-    for (int i = 0; i < OSI_BIOS_CHOICE_COUNT; ++i)
-        m_bios->addItem(local(osi_bios_choice_name(i)));
-    const int bios = osisession_get_int(m_s, "bios", OSI_BIOS_AUTO);
-    m_bios->setCurrentIndex(bios >= 0 && bios < OSI_BIOS_CHOICE_COUNT ? bios : 0);
-    m_bios->setToolTip(QStringLiteral("Which BIOS runs. The console's own BIOS is imported on the ROMs page; "
-                                      "the app's stand-in runs CONFIG and the FujiNet apps."));
-    connect(m_bios, &QComboBox::currentIndexChanged, this, [this](int idx) {
-        if (idx < 0) return;
-        osisession_set_int(m_s, "bios", idx);
-        refreshMachineNotes();
+    auto *ram = new QComboBox;
+    ram->addItems({ QStringLiteral("4 KB"), QStringLiteral("8 KB") });
+    ram->setCurrentIndex(o.ram_kb >= 8 ? 1 : 0);
+    ram->setToolTip(QStringLiteral("The 600 board's own RAM, from $0000"));
+    connect(ram, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0) osisession_set_int(m_s, "ram_kb", idx ? 8 : 4);
     });
-    form->addRow(QStringLiteral("BIOS"), m_bios);
-    m_biosNote = note(QString());
-    form->addRow(m_biosNote);
+    form->addRow(QStringLiteral("RAM"), ram);
+
+    form->addRow(machineCheck(QStringLiteral("1.97 MHz speed-up"),
+                              QStringLiteral("Run the 6502 at 1.966 MHz instead of 0.983"), "cpu_fast"));
+    form->addRow(machineCheck(QStringLiteral("BASIC with the garbage-collection fix"),
+                              QStringLiteral("The fixed $B000 BASIC ROM"), "basic_fixed"));
+    m_has630 = machineCheck(QStringLiteral("Model 630 colour/I/O expander"),
+                            QStringLiteral("Colour and the tone generator (Series II only)"), "has630");
+    form->addRow(m_has630);
+    m_dac = machineCheck(QStringLiteral("Series I sound on the keyboard port"),
+                         QStringLiteral("The 600 rev B's 4-bit DAC (Series I only)"), "series1_dac");
+    form->addRow(m_dac);
+
+    m_card = machineCheck(QStringLiteral("FujiNet card on J1"),
+                          QStringLiteral("The FujiNet card, with its RAM, floppy controller and the pipe to FujiNet"),
+                          "card");
+    form->addRow(m_card);
+    for (QWidget *w : { machineCheck(QStringLiteral("Card RAM, 24K"), QStringLiteral("The card's DIP switch for its 24K RAM at $2000-$7FFF"), "card_ram"),
+                        machineCheck(QStringLiteral("Card floppy, drives A and B"), QStringLiteral("The card's DIP switch for the Model 610 floppy controller"), "card_floppy"),
+                        machineCheck(QStringLiteral("Boot FujiNet at power-on (answer D)"), QStringLiteral("Type D at the D/C/W/M? prompt for you"), "boot_fujinet") }) {
+        form->addRow(w);
+        m_cardRows.push_back(w);
+    }
+
+    /* the built-in ROMs, read-only */
+    auto *roms = new QTableWidget(osisession_rom_item_count(), 4);
+    roms->setHorizontalHeaderLabels({ QStringLiteral("ROM"), QStringLiteral("File"), QStringLiteral("Where"),
+                                      QStringLiteral("CRC-32") });
+    roms->verticalHeader()->setVisible(false);
+    roms->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    roms->setSelectionMode(QAbstractItemView::NoSelection);
+    roms->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    roms->horizontalHeader()->setStretchLastSection(true);
+    roms->setMinimumHeight(180);
+    for (int i = 0; i < osisession_rom_item_count(); ++i) {
+        const osi_rom_item *item = osisession_rom_item(i);
+        if (!item) continue;
+        roms->setItem(i, 0, new QTableWidgetItem(local(item->name)));
+        roms->setItem(i, 1, new QTableWidgetItem(local(item->file)));
+        roms->setItem(i, 2, new QTableWidgetItem(local(item->where)));
+        roms->setItem(i, 3, new QTableWidgetItem(QStringLiteral("%1").arg(item->crc, 8, 16, QLatin1Char('0')).toUpper()));
+    }
+    auto *group = new QGroupBox(QStringLiteral("Built-in ROMs"));
+    auto *gv = new QVBoxLayout(group);
+    gv->addWidget(note(QStringLiteral("The Challenger's ROMs are part of the app (see COMPLIANCE.md); nothing to import.")));
+    gv->addWidget(roms);
+    form->addRow(group);
     return page;
 }
 
-void PrefsDialog::refreshMachineNotes()
+/* The rows that only apply to one machine or to the card. */
+void PrefsDialog::syncMachineRows()
 {
-    const int machine = m_machine->currentIndex();
-    m_machineNote->setText(osi_machine_is_pal(machine)
-                               ? QStringLiteral("PAL: the F3850 at 2 MHz, 312 lines, 50 frames a second.")
-                               : QStringLiteral("NTSC: the F3850 at 1.79 MHz, 264 lines, 60.5 frames a second."));
-    QString text;
-    if (m_bios->currentIndex() == OSI_BIOS_STANDIN)
-        text = QStringLiteral("The app's stand-in always runs: CONFIG and the FujiNet apps, but no Videocart.");
-    else if (osisession_have_bios(m_s, machine))
-        text = QStringLiteral("The imported BIOS runs, so Videocarts work.");
-    else
-        text = QStringLiteral("No BIOS for this machine is imported, so the app's stand-in runs (CONFIG and the "
-                              "FujiNet apps; a Videocart needs the BIOS: import it on the ROMs page).");
-    m_biosNote->setText(text);
+    const bool s2 = m_machine->currentIndex() == OSI_MACHINE_C1P_SERIES2;
+    m_has630->setEnabled(s2);
+    m_dac->setEnabled(!s2);
+    for (QWidget *w : m_cardRows) w->setEnabled(m_card->isChecked());
 }
 
 /* ---- Display & Audio ---------------------------------------------------------- */
 
 QWidget *PrefsDialog::displayPage()
 {
+    osisession_start_opts o;
+    osisession_default_opts(m_s, &o);
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
-    /* "aspect" is 0 for the TV's 4:3 (the default), 1 for square pixels */
+
+    auto *area = new QComboBox;
+    for (int i = 0; i < OSI_AREA_COUNT; ++i) area->addItem(local(osi_area_name(i)));
+    area->setCurrentIndex(o.area >= 0 && o.area < OSI_AREA_COUNT ? o.area : 0);
+    area->setToolTip(QStringLiteral("What part of the 600's raster shows (applied at the power cycle)"));
+    connect(area, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0) osisession_set_int(m_s, "display_area", idx);
+    });
+    form->addRow(QStringLiteral("Display area"), area);
+
+    auto *phos = new QComboBox;
+    for (int i = 0; i < OSI_PHOSPHOR_COUNT; ++i) phos->addItem(local(osi_phosphor_name(i)));
+    phos->setCurrentIndex(o.phosphor >= 0 && o.phosphor < OSI_PHOSPHOR_COUNT ? o.phosphor : 0);
+    phos->setToolTip(QStringLiteral("The monochrome tube, used when the 630's colour is off"));
+    connect(phos, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx >= 0) osisession_set_int(m_s, "phosphor", idx);
+    });
+    form->addRow(QStringLiteral("Phosphor"), phos);
+
+    /* "aspect" is 0 for the TV's shape (the default), 1 for square dots */
     auto *aspect = new QComboBox;
-    aspect->addItems({ QStringLiteral("Television (4:3)"), QStringLiteral("Square pixels") });
+    aspect->addItems({ QStringLiteral("TV shape"), QStringLiteral("Square dots") });
     aspect->setCurrentIndex(osisession_get_int(m_s, "aspect", 0) == 0 ? 0 : 1);
     connect(aspect, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx >= 0) osisession_set_int(m_s, "aspect", idx);
@@ -307,21 +380,27 @@ QWidget *PrefsDialog::inputPage()
     auto *page = new QWidget;
     auto *v = new QVBoxLayout(page);
     auto *top = new QFormLayout;
+    auto *mode = new QComboBox;
+    mode->addItems({ QStringLiteral("Typing (characters)"), QStringLiteral("Positional (keys by position)") });
+    mode->setCurrentIndex(osisession_key_mode(m_s) == OSI_KEYMODE_POSITIONAL ? 1 : 0);
+    mode->setToolTip(QStringLiteral("Typing: what you type is what the C1P gets. Positional: keys by place on "
+                                    "the matrix, held while the host key is, for games."));
+    connect(mode, &QComboBox::currentIndexChanged, this, [this](int idx) {
+        if (idx < 0) return;
+        osisession_set_key_mode(m_s, idx);
+        osisession_set_int(m_s, "key_mode", idx);
+    });
+    top->addRow(QStringLiteral("Keyboard"), mode);
     auto *gp = check(QStringLiteral("Enable gamepads"), QStringLiteral("Poll USB and Bluetooth gamepads"),
                      m_s, "enable_gamepad", 1);
     connect(gp, &QCheckBox::toggled, this, [this](bool on) { osisession_set_int(m_s, "enable_gamepad", on ? 1 : 0); });
     top->addRow(gp);
-    auto *rs = check(QStringLiteral("Right stick works the knob"),
-                     QStringLiteral("A gamepad's right stick twists (left and right), pulls (up) and pushes (down)"),
-                     m_s, "right_stick", 1);
-    connect(rs, &QCheckBox::toggled, this, [this](bool on) { osisession_set_right_stick(m_s, on ? 1 : 0); });
-    top->addRow(rs);
     v->addLayout(top);
 
     /* one row per pad, refreshed as they come and go */
     auto *pads = new QGroupBox(QStringLiteral("Gamepads"));
     auto *pv = new QVBoxLayout(pads);
-    pv->addWidget(note(QStringLiteral("The first pad is Player 1, the next Player 2, unless chosen here.")));
+    pv->addWidget(note(QStringLiteral("The first pad is Joystick 1, the next Joystick 2, unless chosen here.")));
     m_padForm = new QFormLayout;
     pv->addLayout(m_padForm);
     v->addWidget(pads);
@@ -339,7 +418,9 @@ QWidget *PrefsDialog::inputPage()
     /* every control with its key and gamepad button: choose one, then press */
     auto *controls = new QGroupBox(QStringLiteral("Controls"));
     auto *cv = new QVBoxLayout(controls);
-    m_controls = new QTableWidget(OSI_TARGET_COUNT, 3);
+    for (int t = 0; t < OSI_TARGET_COUNT; ++t)
+        if (osi_target_valid(t)) m_rowTarget.push_back(t);
+    m_controls = new QTableWidget((int)m_rowTarget.size(), 3);
     m_controls->setHorizontalHeaderLabels({ QStringLiteral("Control"), QStringLiteral("Key"), QStringLiteral("Gamepad") });
     m_controls->verticalHeader()->setVisible(false);
     m_controls->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -350,23 +431,25 @@ QWidget *PrefsDialog::inputPage()
     m_controls->installEventFilter(this);
     m_controls->viewport()->installEventFilter(this);
     fillControls();
-    connect(m_controls, &QTableWidget::cellClicked, this, [this](int row, int) { arm(row); });
+    connect(m_controls, &QTableWidget::cellClicked, this, [this](int row, int) { arm(m_rowTarget[row]); });
     cv->addWidget(m_controls);
     m_hint = note(QStringLiteral("Choose a control, then press the key or the gamepad button to give it. "
-                                 "A key does one thing: it is taken from its old job."));
+                                 "A key does one thing: it is taken from its old job. Keys bind in Positional mode; "
+                                 "BREAK, the joysticks and the system actions bind in both."));
     cv->addWidget(m_hint);
     auto *row = new QHBoxLayout;
     auto *clear = new QPushButton(QStringLiteral("Clear"));
     clear->setToolTip(QStringLiteral("Take the key and the gamepad button off the chosen control"));
     connect(clear, &QPushButton::clicked, this, [this] {
-        const int t = m_controls->currentRow();
-        if (t < 0) return;
+        const int r = m_controls->currentRow();
+        if (r < 0 || r >= (int)m_rowTarget.size()) return;
+        const int t = m_rowTarget[r];
         osisession_binding_set_key(m_s, t, 0, nullptr, 0);
         osisession_binding_set_button(m_s, t, OSI_PAD_BTN_NONE, nullptr, 0);
         disarm(QStringLiteral("%1 has no key or button now.").arg(local(osi_target_name(t))));
         fillControls();
     });
-    auto *reset = new QPushButton(QStringLiteral("Reset Controls"));
+    auto *reset = new QPushButton(QStringLiteral("Defaults"));
     connect(reset, &QPushButton::clicked, this, [this] {
         osisession_bindings_reset(m_s);
         disarm(QStringLiteral("Every control is back to its default."));
@@ -383,7 +466,8 @@ QWidget *PrefsDialog::inputPage()
 void PrefsDialog::fillControls()
 {
     const int sel = m_controls->currentRow();
-    for (int t = 0; t < OSI_TARGET_COUNT; ++t) {
+    for (int r = 0; r < (int)m_rowTarget.size(); ++r) {
+        const int t = m_rowTarget[r];
         const osi_binding b = osisession_binding_get(m_s, t);
         char key[48] = "";
         if (b.keysym) osisession_keysym_name(b.keysym, key, sizeof key);
@@ -391,10 +475,10 @@ void PrefsDialog::fillControls()
                                    b.button != OSI_PAD_BTN_NONE ? local(osi_pad_button_name(b.button))
                                                                 : QStringLiteral("—") };
         for (int c = 0; c < 3; ++c) {
-            QTableWidgetItem *it = m_controls->item(t, c);
+            QTableWidgetItem *it = m_controls->item(r, c);
             if (!it) {
                 it = new QTableWidgetItem;
-                m_controls->setItem(t, c, it);
+                m_controls->setItem(r, c, it);
             }
             it->setText(texts[c]);
         }
@@ -471,11 +555,11 @@ void PrefsDialog::rebuildPads()
         char name[128];
         osisession_gamepad_name(m_s, i, name, sizeof name);
         auto *box = new QComboBox;
-        box->addItems({ QStringLiteral("Automatic"), QStringLiteral("Player 1"), QStringLiteral("Player 2") });
+        box->addItems({ QStringLiteral("Automatic"), QStringLiteral("Joystick 1"), QStringLiteral("Joystick 2") });
         const int assign = osisession_gamepad_assignment(m_s, i);
         box->setCurrentIndex(assign < 0 || assign > 1 ? 0 : assign + 1);
         const int eff = osisession_gamepad_effective_port(m_s, i);
-        box->setToolTip(eff >= 0 ? QStringLiteral("Driving player %1").arg(eff + 1) : QStringLiteral("Driving no player"));
+        box->setToolTip(eff >= 0 ? QStringLiteral("Driving joystick %1").arg(eff + 1) : QStringLiteral("Driving no joystick"));
         connect(box, &QComboBox::currentIndexChanged, box, [this, i](int idx) {
             osisession_gamepad_assign(m_s, i, idx - 1);
         });
@@ -491,8 +575,8 @@ QWidget *PrefsDialog::fujinetPage()
     auto *page = new QWidget;
     auto *form = new QFormLayout(page);
     auto *fuji = check(QStringLiteral("Enable FujiNet"),
-                       QStringLiteral("Run the in-process FujiNet the cartridge dials into. Off means no "
-                                      "network and a link-down CONFIG."), m_s, "enable_fujinet", 1);
+                       QStringLiteral("Run the in-process FujiNet the card dials into. Off means no "
+                                      "network and a link-down card."), m_s, "enable_fujinet", 1);
     connect(fuji, &QCheckBox::toggled, this, [this](bool on) { osisession_set_int(m_s, "enable_fujinet", on ? 1 : 0); });
     form->addRow(fuji);
 
@@ -523,7 +607,7 @@ QWidget *PrefsDialog::fujinetPage()
         osisession_set_str(m_s, "fujinet_external_addr", addr.constData());
     });
     form->addRow(QStringLiteral("Address"), m_addr);
-    form->addRow(note(QStringLiteral("host:port, or just a port; empty means 127.0.0.1:%1. The cartridge dials "
+    form->addRow(note(QStringLiteral("host:port, or just a port; empty means 127.0.0.1:%1. The card dials "
                                      "this BoIP address, as it does the built-in FujiNet's.")
                           .arg(OSISESSION_BOIP_PORT)));
 
@@ -542,112 +626,10 @@ QWidget *PrefsDialog::fujinetPage()
     return page;
 }
 
-/* ---- ROMs ------------------------------------------------------------------ */
-
-QWidget *PrefsDialog::romsPage()
-{
-    auto *page = new QWidget;
-    auto *v = new QVBoxLayout(page);
-    v->addWidget(note(QStringLiteral("The console's BIOS is not part of the app: CONFIG and the FujiNet apps run on "
-                                     "its own stand-in, and a Videocart needs the real one. Import your own dumps "
-                                     "from files, a zip or a folder (MAME's osi.zip works); each is recognised "
-                                     "by its size and checksum, whatever it is called. Kept in:")));
-    auto *path = new QLabel(local(osisession_roms_path(m_s)));
-    path->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    path->setWordWrap(true);
-    v->addWidget(path);
-
-    auto *row = new QHBoxLayout;
-    auto *files = new QPushButton(QStringLiteral("Import…"));
-    auto *folder = new QPushButton(QStringLiteral("Import a Folder…"));
-    connect(files, &QPushButton::clicked, this, [this] { importRomsAndRefresh(false); });
-    connect(folder, &QPushButton::clicked, this, [this] { importRomsAndRefresh(true); });
-    row->addWidget(files);
-    row->addWidget(folder);
-    row->addStretch(1);
-    v->addLayout(row);
-
-    /* one group per `group`, each ROM imported or not */
-    QFormLayout *form = nullptr;
-    QString last;
-    for (int i = 0; i < osisession_rom_item_count(); ++i) {
-        const osi_rom_item *item = osisession_rom_item(i);
-        if (!item) continue;
-        const QString group = local(item->group);
-        if (!form || group != last) {
-            auto *box = new QGroupBox(group);
-            form = new QFormLayout(box);
-            v->addWidget(box);
-            last = group;
-        }
-        auto *name = new QLabel(local(item->name));
-        name->setToolTip(QStringLiteral("%1, %2 bytes, CRC-32 %3").arg(local(item->file)).arg(item->size)
-                             .arg(item->crc, 8, 16, QLatin1Char('0')));
-        auto *state = new QLabel;
-        form->addRow(name, state);
-        m_romState.push_back(state);
-    }
-    v->addStretch(1);
-    return page;
-}
-
-void PrefsDialog::refreshRoms()
-{
-    for (size_t i = 0; i < m_romState.size(); ++i) {
-        const bool have = osisession_rom_item_available(m_s, (int)i) != 0;
-        m_romState[i]->setText(have ? QStringLiteral("Imported") : QStringLiteral("Not imported"));
-        m_romState[i]->setStyleSheet(have ? QString() : QStringLiteral("color: palette(placeholder-text);"));
-    }
-    if (m_machineNote) refreshMachineNotes();
-}
-
-void PrefsDialog::importRomsAndRefresh(bool folder)
-{
-    if (SettingsDialog::importRoms(this, m_s, folder) > 0) m_imported = true;
-    refreshRoms();
-}
 
 } // namespace
 
-/* ---- the public entry points ------------------------------------------------ */
-
-int SettingsDialog::importRoms(QWidget *parent, osisession *session, bool folder, const QString &path)
-{
-    QStringList inputs;
-    if (!path.isEmpty()) {
-        inputs << path;
-    } else if (folder) {
-        const QString dir = QFileDialog::getExistingDirectory(parent, QStringLiteral("Import BIOS from a Folder"));
-        if (dir.isEmpty()) return -1;
-        inputs << dir;
-    } else {
-        inputs = QFileDialog::getOpenFileNames(parent, QStringLiteral("Import BIOS"), QString(),
-                                               QString::fromUtf8(kRomFilter));
-        if (inputs.isEmpty()) return -1;
-    }
-
-    int total = 0;
-    bool trouble = false;
-    QStringList said;
-    for (const QString &in : inputs) {
-        char msg[1024] = "";
-        const int rc = osisession_rom_import(session, in.toLocal8Bit().constData(), msg, sizeof msg);
-        if (rc > 0) total += rc;
-        if (rc <= 0) trouble = true;
-        QString text = local(msg[0] ? msg : osisession_last_error(session));
-        if (inputs.size() > 1) text = QStringLiteral("%1: %2").arg(QFileInfo(in).fileName(), text);
-        said << text;
-    }
-    /* the session's message always says what happened: show it whole */
-    const QString text = said.join(QStringLiteral("\n\n"));
-    if (total == 0)
-        QMessageBox::warning(parent, QStringLiteral("Nothing Imported"), text);
-    else if (trouble)
-        QMessageBox::warning(parent, QStringLiteral("BIOS Imported"), text);
-    else
-        QMessageBox::information(parent, QStringLiteral("BIOS Imported"), text);
-    return total;
-}
+/* ---- the public entry point ------------------------------------------------- */
 
 bool SettingsDialog::run(QWidget *parent, osisession *session)
 {

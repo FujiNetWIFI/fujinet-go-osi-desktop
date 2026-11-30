@@ -1,40 +1,32 @@
 /*
- * The Win32 Controllers window: the Channel F drawn as a player sees it -- a
- * charcoal case with its walnut strip, the console's panel across the top
- * (RESET, 1 TIME, 2 MODE, 3 HOLD, 4 START) and the two hand controllers under
- * it, the left one Player 2 and the right one Player 1 -- from the session's
- * layout (osisession_controls_layout), so every frontend shows the same
- * console, then the gamepads with their assignments and Map mode.
+ * The Win32 Controllers window (F9): the Challenger 1P's keyboard drawn as a
+ * player sees it -- the putty deck, the CHALLENGER 1P nameplate, 53 black keys
+ * with white legends and the SHIFT LOCK lamp, with both joysticks under it --
+ * from the session's layout (osisession_controls_layout, in layout units, one
+ * key pitch each), so every frontend shows the same keyboard. Then the
+ * gamepads with their assignments and Map mode.
  *
- * Each controller is one knob with four axes, drawn as two views of it. From
- * above: a ring of eight direction wedges round the knob cap, which shifts
- * toward the held direction, turns a little when twisted, shrinks when pushed
- * and grows when pulled, with the twist arrows either side. From the side: the
- * handle with PULL above and PUSH below and the knob at its height.
+ * Mouse: a press on a key, SHIFT LOCK, BREAK, a joystick arrow or fire button
+ * holds that target (osisession_pointer_press) until the button is let go --
+ * the raw button-down and button-up, never a click: the machine scans its
+ * keyboard once per frame, so a press present only for the instant of a click
+ * falls between scans. A drag from a joystick base tilts it eight ways
+ * (osisession_pointer_joy with osisession_stick_from_vector). The mouse is
+ * captured on press; letting go anywhere, losing the capture, hiding or
+ * deactivating the window releases whatever the pointer holds.
  *
- * Mouse: a press inside the disc follows the pointer -- on the cap it pushes
- * (left button) or pulls (right button), dragged out over the wedges it tilts
- * the stick eight ways (osisession_stick_from_vector); a press on a wedge
- * holds that direction. The wheel twists (osisession_twist_pulse); a press on
- * a twist arrow, PULL, PUSH or a console button holds it. Presses are the raw
- * button-down and button-up, never a click: the console samples its controls
- * once a frame, so a press present only for the instant of a click falls
- * between frames. The mouse is captured on press; letting go anywhere,
- * losing the capture, hiding or deactivating the window releases whatever the
- * pointer holds (osisession_pointer_set(port, 0)).
+ * What the machine sees held -- keyboard, gamepads and this window together
+ * (osisession_target_held) -- is polled every 40 ms and painted in the accent,
+ * so the window doubles as a keyboard and gamepad tester.
  *
- * What the console sees held -- keyboard, gamepads and this window together
- * (osisession_buttons_held, key_held, switch_held) -- is polled every 40 ms
- * and painted in the accent, so the window doubles as a gamepad tester.
- *
- * FIXED SIZE: laid out once for the console, three gamepad rows and the Map
+ * FIXED SIZE: laid out once for the keyboard, three gamepad rows and the Map
  * row, in a caption-only tool window with no thick frame and no maximize
  * box, so neither Map mode nor a long gamepad name changes its size.
  *
- * MAP MODE: Map arms a two-step rebind -- click a control to pick the target
- * (the two session actions below the console too), then press a host key OR a
- * gamepad button (Esc cancels). While armed the controls show what drives
- * them, typing does not reach the console, and rebinding steals the key from
+ * MAP MODE: Map arms a two-step rebind -- click a part to pick the target
+ * (the two session actions below the keyboard too), then press a host key OR
+ * a gamepad button (Esc cancels). While armed the parts show what drives
+ * them, typing does not reach the machine, and rebinding steals the key from
  * whatever held it. "Show bindings" shows the same legends outside Map mode.
  *
  * The art is drawn at twice the size into a memory bitmap and shrunk with
@@ -64,10 +56,8 @@
 #define PANEL_EXSTYLE WS_EX_TOOLWINDOW
 
 /* Sizes at 96 dpi; S() scales them to the window's. */
-#define U96         38      /* pixels per layout unit (a console button) */
+#define U96         38      /* pixels per layout unit (a key pitch) */
 #define MARGIN      12
-#define CASE_PAD    18
-#define WOOD_H      16      /* the walnut strip along the top of the case */
 #define HEAD_H      22
 #define ROW_H       26      /* one gamepad's row */
 #define PAD_ROWS     3      /* gamepad rows the window has room for */
@@ -76,7 +66,7 @@
 #define MAP_W       60
 #define DEFAULTS_W  76
 #define SHOW_W     124
-#define ACT_W      116
+#define ACT_W      104
 #define HELP_W      64
 
 #define IDT_CAPTURE 1
@@ -85,8 +75,8 @@
 
 #define PI_D 3.14159265358979323846
 
-/* The strip's buttons (everything below the console that is pressed). */
-enum { SB_MAP, SB_DEFAULTS, SB_SHOW, SB_ACT_CONFIG, SB_ACT_STOP, SB_HELP, SB_COUNT };
+/* The strip's buttons (everything below the keyboard that is pressed). */
+enum { SB_MAP, SB_DEFAULTS, SB_SHOW, SB_ACT_POWER, SB_ACT_STOP, SB_HELP, SB_COUNT };
 
 typedef struct {
     unsigned generation;
@@ -104,34 +94,30 @@ static int g_show_bindings;
 static WPARAM g_swallow_vk;     /* the key Map took: its repeats and release too */
 static char g_hint[300];
 
-/* The console's layout (units), and where it sits in the client. */
+/* The layout (units), and where it sits in the client. */
 static const osi_control *g_layout;
 static int g_nlayout;
 static float g_lw, g_lh;
 static int g_built_machine = -1;
 static double g_u, g_ox, g_oy;
-static struct { double cx, cy, r; } g_disc[2];      /* per port */
+static struct { double cx, cy, r; } g_disc[OSI_PLAYERS];      /* per joystick */
 
 /* What the pointer holds. */
-static int g_mouse_part = -1;       /* a pressed button-like part (layout index) */
+static int g_mouse_part = -1;       /* a pressed key-like part (layout index) */
 static int g_mouse_port = -1;       /* a stick drag */
-static int g_mouse_btn;             /* 1 left, 2 right (the stick drag) */
 static int g_mouse_action = -1;     /* a pressed session action button */
-static unsigned g_pointer[2];       /* the bits given to osisession_pointer_set */
-static int g_wheel_acc;
+static unsigned g_stick_mask[OSI_PLAYERS];  /* the bits last given to osisession_pointer_joy */
 
-/* What was last painted as held. */
-static unsigned g_shown_held[2];
-static unsigned g_shown_keys;
-static int g_shown_reset;
+/* What was last painted as held, by target. */
+static unsigned char g_shown[OSI_TARGET_COUNT];
 
 static pads_state g_pads_shown;
 static int g_total_w, g_total_h;
-static RECT g_case_rc, g_wood_rc, g_gp_rc, g_gp_head_rc, g_gp_row_rc[PAD_ROWS];
+static RECT g_case_rc, g_gp_rc, g_gp_head_rc, g_gp_row_rc[PAD_ROWS];
 static RECT g_btn_rc[SB_COUNT], g_hint_rc;
 
 static HBRUSH g_accent_brush;
-static HFONT g_font, g_bold, g_small, g_num, g_leg, g_tiny;
+static HFONT g_font, g_bold, g_key, g_legend, g_small, g_micro, g_tiny, g_plate;
 
 static void refresh_held(void);
 static void osi_controllers_binding_label(int target, char *out, int outsz);
@@ -142,10 +128,23 @@ static int S(int v) { return osi_scale(v, g_dpi); }
 
 static void free_fonts(void)
 {
-    HFONT *f[] = { &g_font, &g_bold, &g_small, &g_num, &g_leg, &g_tiny };
+    HFONT *f[] = { &g_font, &g_bold, &g_key, &g_legend, &g_small, &g_micro, &g_tiny, &g_plate };
     size_t i;
     for (i = 0; i < sizeof f / sizeof f[0]; i++)
         if (*f[i]) { DeleteObject(*f[i]); *f[i] = NULL; }
+}
+
+/* The nameplate's heavy block letters. */
+static HFONT make_plate_font(int dpi)
+{
+    LOGFONTA lf;
+    memset(&lf, 0, sizeof lf);
+    lf.lfHeight = -MulDiv(21, dpi, 96);
+    lf.lfWeight = FW_HEAVY;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = ANTIALIASED_QUALITY;
+    snprintf(lf.lfFaceName, sizeof lf.lfFaceName, "%s", "Arial Black");
+    return CreateFontIndirectA(&lf);
 }
 
 static void make_fonts(void)
@@ -153,10 +152,12 @@ static void make_fonts(void)
     free_fonts();
     g_font = osi_make_font(g_dpi, 0, FW_NORMAL, NULL);
     g_bold = osi_make_font(g_dpi, 0, FW_BOLD, NULL);
-    g_small = osi_make_font(g_dpi, 11, FW_BOLD, NULL);
-    g_num = osi_make_font(g_dpi, 20, FW_BOLD, NULL);
-    g_leg = osi_make_font(g_dpi, 10, FW_BOLD, NULL);
-    g_tiny = osi_make_font(g_dpi, 10, FW_NORMAL, NULL);
+    g_key = osi_make_font(g_dpi, 15, FW_BOLD, NULL);        /* a key's own label */
+    g_legend = osi_make_font(g_dpi, 11, FW_BOLD, NULL);     /* the shifted legend over it */
+    g_small = osi_make_font(g_dpi, 9, FW_BOLD, NULL);       /* two-line labels */
+    g_micro = osi_make_font(g_dpi, 8, FW_BOLD, NULL);       /* REPEAT */
+    g_tiny = osi_make_font(g_dpi, 10, FW_NORMAL, NULL);     /* Map legends */
+    g_plate = make_plate_font(g_dpi);
 }
 
 /* ---- text -------------------------------------------------------------------- */
@@ -199,16 +200,12 @@ static COLORREF rgb_of(unsigned v)
 #define C_ACCENT   rgb_of(OSISESSION_ACCENT_RGB)
 #define C_ACCENT_D rgb_of(OSISESSION_ACCENT_DARK_RGB)
 #define C_ON_ACC   RGB(0x14, 0x14, 0x14)         /* dark text on the accent */
-#define C_CASE     RGB(0x2b, 0x2b, 0x2e)
-#define C_CASE_E   RGB(0x10, 0x10, 0x12)
-#define C_BLOCK    RGB(0x36, 0x36, 0x3a)
-#define C_PART     RGB(0x45, 0x45, 0x4b)
-#define C_PART_E   RGB(0x70, 0x70, 0x78)
-#define C_WELL     RGB(0x12, 0x12, 0x15)
-#define C_KNOB     RGB(0x5a, 0x5a, 0x61)
-#define C_KNOB_HI  RGB(0x80, 0x80, 0x88)
-#define C_LIGHT    RGB(0xe8, 0xe8, 0xe8)
-#define C_DIM      RGB(0xa6, 0xa6, 0xae)
+#define C_DECK     rgb_of(OSI_SKIN_DECK_RGB)
+#define C_DECK_D   rgb_of(OSI_SKIN_DECK_DARK)
+#define C_KEY      rgb_of(OSI_SKIN_KEY_RGB)
+#define C_LEGEND   rgb_of(OSI_SKIN_LEGEND_RGB)
+#define C_PLATE    rgb_of(OSI_SKIN_PLATE_RGB)
+#define C_PLATE_T  rgb_of(OSI_SKIN_PLATE_TEXT)
 
 /* ---- art: GDI at a supersampled scale ------------------------------------------- */
 
@@ -257,15 +254,6 @@ static void rrect(HDC dc, double x, double y, double w, double h, double rad, CO
     DeleteObject(b);
 }
 
-static void stroke(HDC dc, const POINT *pt, int n, COLORREF col, double lw)
-{
-    HPEN p = CreatePen(PS_SOLID, AL(lw), col);
-    HGDIOBJ op = SelectObject(dc, p);
-    Polyline(dc, pt, n);
-    SelectObject(dc, op);
-    DeleteObject(p);
-}
-
 /* The pixel rectangle of a layout part. */
 static void part_box(const osi_control *c, double *x, double *y, double *w, double *h)
 {
@@ -287,258 +275,222 @@ static int binding_mode(void)
     return g_map_state != -2 || g_show_bindings;
 }
 
-/* Whether a part is shown held: what the console sees, in the accent. In Map
+/* Whether a part is shown held: what the machine sees, in the accent. In Map
  * mode the armed target is the one lit. */
 static int part_lit(const osi_control *c)
 {
-    if (g_map_state != -2)
-        return g_map_state >= 0 && c->target == g_map_state;
-    switch (c->kind) {
-    case OSI_CTL_BUTTON: return (g_shown_keys >> (c->target - OSI_TARGET_KEY(0))) & 1;
-    case OSI_CTL_RESET: return g_shown_reset;
-    case OSI_CTL_DIRECTION: return c->port >= 0 && (g_shown_held[c->port] & 0xF) == c->act_mask;
-    case OSI_CTL_TWIST:
-    case OSI_CTL_AXIS: return c->port >= 0 && (g_shown_held[c->port] & c->act_mask) != 0;
-    default: return 0;
-    }
+    if (c->target < 0) return 0;
+    if (g_map_state != -2) return g_map_state >= 0 && c->target == g_map_state;
+    return g_shown[c->target] != 0;
 }
 
-/* A direction vector from the held bits (+y toward the player, down). */
-static void held_vector(unsigned held, double *dx, double *dy)
+/* A colour a fraction of the way from a to b. */
+static COLORREF mix(COLORREF a, COLORREF b, int pct)
 {
-    double x = (int)((held >> OSI_ACT_RIGHT) & 1) - (int)((held >> OSI_ACT_LEFT) & 1);
-    double y = (int)((held >> OSI_ACT_BACK) & 1) - (int)((held >> OSI_ACT_FORWARD) & 1);
-    const double len = sqrt(x * x + y * y);
-    if (len > 0) { x /= len; y /= len; }
-    *dx = x;
-    *dy = y;
+    return RGB(GetRValue(a) + (GetRValue(b) - GetRValue(a)) * pct / 100,
+               GetGValue(a) + (GetGValue(b) - GetGValue(a)) * pct / 100,
+               GetBValue(a) + (GetBValue(b) - GetBValue(a)) * pct / 100);
 }
 
-/* A curved arrow: the arc from s to e degrees (maths angles, y up) with the
- * head at e. */
-static void curved_arrow(HDC dc, double cx, double cy, double rr, double s, double e, COLORREF col)
-{
-    POINT pt[40];
-    const int n = 30;
-    const double dir = e > s ? 1.0 : -1.0;
-    double tx, ty, ex, ey, a;
-    POINT head[3];
-    int i;
-    for (i = 0; i < n; i++) {
-        a = (s + (e - s) * i / (n - 1)) * PI_D / 180.0;
-        pt[i].x = AX(cx + rr * cos(a));
-        pt[i].y = AY(cy - rr * sin(a));
-    }
-    stroke(dc, pt, n, col, rr * 0.26);
-    a = e * PI_D / 180.0;
-    ex = cx + rr * cos(a);
-    ey = cy - rr * sin(a);
-    tx = -sin(a) * dir;                 /* the tangent in the direction of travel, y up */
-    ty = cos(a) * dir;
-    head[0].x = AX(ex + tx * rr * 0.55);
-    head[0].y = AY(ey - ty * rr * 0.55);
-    head[1].x = AX(ex - ty * rr * 0.5 - tx * rr * 0.1);
-    head[1].y = AY(ey - tx * rr * 0.5 + ty * rr * 0.1);
-    head[2].x = AX(ex + ty * rr * 0.5 - tx * rr * 0.1);
-    head[2].y = AY(ey + tx * rr * 0.5 + ty * rr * 0.1);
-    poly(dc, head, 3, col, col, 0.5);
-}
-
-static void tri(HDC dc, double cx, double cy, double hw, double hh, int up, COLORREF col)
+/* A filled triangle (the joystick arrows). */
+static void tri(HDC dc, double cx, double cy, double hw, double hh, int dir, COLORREF col)
 {
     POINT pt[3];
-    pt[0].x = AX(cx);
-    pt[0].y = AY(up ? cy - hh : cy + hh);
-    pt[1].x = AX(cx + hw);
-    pt[1].y = AY(up ? cy + hh : cy - hh);
-    pt[2].x = AX(cx - hw);
-    pt[2].y = AY(up ? cy + hh : cy - hh);
+    /* dir: 0 up, 1 down, 2 left, 3 right */
+    switch (dir) {
+    case 0: pt[0].x = AX(cx); pt[0].y = AY(cy - hh); pt[1].x = AX(cx + hw); pt[1].y = AY(cy + hh);
+            pt[2].x = AX(cx - hw); pt[2].y = pt[1].y; break;
+    case 1: pt[0].x = AX(cx); pt[0].y = AY(cy + hh); pt[1].x = AX(cx + hw); pt[1].y = AY(cy - hh);
+            pt[2].x = AX(cx - hw); pt[2].y = pt[1].y; break;
+    case 2: pt[0].x = AX(cx - hh); pt[0].y = AY(cy); pt[1].x = AX(cx + hh); pt[1].y = AY(cy + hw);
+            pt[2].x = pt[1].x; pt[2].y = AY(cy - hw); break;
+    default: pt[0].x = AX(cx + hh); pt[0].y = AY(cy); pt[1].x = AX(cx - hh); pt[1].y = AY(cy + hw);
+            pt[2].x = pt[1].x; pt[2].y = AY(cy - hw); break;
+    }
     poly(dc, pt, 3, col, col, 0.5);
 }
 
-/* One of the eight wedges: the sector of the stick disc between half its
- * radius and all of it, a little narrower than 45 degrees so they read as
- * separate. */
-static void wedge(HDC dc, double cx, double cy, double r, int k, COLORREF fill, COLORREF line)
+/* The deck: putty with a darker shaded edge and a lit top. */
+static void art_deck(HDC dc, const osi_control *c)
 {
-    POINT pt[40];
-    int n = 0, i;
-    const double a0 = (k * 45.0 - 21.5) * PI_D / 180.0, span = 43.0 * PI_D / 180.0;
-    for (i = 0; i <= 9; i++) {
-        const double a = a0 + span * i / 9.0;
-        pt[n].x = AX(cx + r * cos(a));
-        pt[n++].y = AY(cy - r * sin(a));
-    }
-    for (i = 9; i >= 0; i--) {
-        const double a = a0 + span * i / 9.0;
-        pt[n].x = AX(cx + r * 0.52 * cos(a));
-        pt[n++].y = AY(cy - r * 0.52 * sin(a));
-    }
-    poly(dc, pt, n, fill, line, 1.0);
+    double x, y, w, h;
+    part_box(c, &x, &y, &w, &h);
+    rrect(dc, x, y, w, h, g_u * 0.35, C_DECK_D, mix(C_DECK_D, RGB(0, 0, 0), 35), 1.0);
+    rrect(dc, x + g_u * 0.1, y + g_u * 0.06, w - g_u * 0.2, h - g_u * 0.2, g_u * 0.3, C_DECK, C_DECK, 0);
 }
 
-/* The sector index of a wedge (0 = RIGHT, counter-clockwise) from its bits. */
-static int wedge_sector(unsigned mask)
+/* The nameplate: brushed aluminium, a gentle gradient in bands, a hairline edge. */
+static void art_plate(HDC dc, const osi_control *c)
 {
-    static const unsigned acts[8] = {
-        1u << OSI_ACT_RIGHT,
-        (1u << OSI_ACT_FORWARD) | (1u << OSI_ACT_RIGHT),
-        1u << OSI_ACT_FORWARD,
-        (1u << OSI_ACT_FORWARD) | (1u << OSI_ACT_LEFT),
-        1u << OSI_ACT_LEFT,
-        (1u << OSI_ACT_BACK) | (1u << OSI_ACT_LEFT),
-        1u << OSI_ACT_BACK,
-        (1u << OSI_ACT_BACK) | (1u << OSI_ACT_RIGHT),
-    };
-    int k;
-    for (k = 0; k < 8; k++)
-        if (acts[k] == mask) return k;
-    return 0;
-}
-
-static void art_controller(HDC dc, int port)
-{
-    const double u = g_u;
-    const unsigned held = g_map_state == -2 ? g_shown_held[port] : 0;
-    const double cx = g_disc[port].cx, cy = g_disc[port].cy, R = g_disc[port].r;
-    const int pulled = (held >> OSI_ACT_PULL) & 1, pushed = (held >> OSI_ACT_PUSH) & 1;
-    const int cw = (held >> OSI_ACT_TWIST_CW) & 1, ccw = (held >> OSI_ACT_TWIST_CCW) & 1;
-    const int mapping = binding_mode();
-    double dx, dy, kx, ky, rk, ang = 0;
+    double x, y, w, h;
     int i;
+    const int bands = 14;
+    part_box(c, &x, &y, &w, &h);
+    rrect(dc, x, y, w, h, g_u * 0.12, mix(C_PLATE, RGB(0, 0, 0), 45), mix(C_PLATE, RGB(0, 0, 0), 45), 1.0);
+    for (i = 0; i < bands; i++) {
+        const double by = y + g_u * 0.04 + (h - g_u * 0.08) * i / bands;
+        const int pct = i * 100 / bands;
+        const COLORREF col = pct < 40 ? mix(mix(C_PLATE, RGB(255, 255, 255), 35), C_PLATE, pct * 100 / 40)
+                                      : mix(C_PLATE, mix(C_PLATE, RGB(0, 0, 0), 22), (pct - 40) * 100 / 60);
+        RECT r;
+        HBRUSH b = CreateSolidBrush(col);
+        r.left = AX(x + g_u * 0.04);
+        r.right = AX(x + w - g_u * 0.04);
+        r.top = AY(by);
+        r.bottom = AY(by + (h - g_u * 0.08) / bands) + 1;
+        FillRect(dc, &r, b);
+        DeleteObject(b);
+    }
+}
 
-    /* the block: both views of the knob on a lighter plate */
+/* One key: a black rounded cap with a slightly lighter top face; lit in the
+ * accent while held. */
+static void art_key(HDC dc, const osi_control *c)
+{
+    double x, y, w, h;
+    const int latch = c->kind == OSI_CTL_LATCH;
+    /* SHIFT LOCK shows its state as a pressed key and its lamp, never the accent */
+    const int lit = latch && g_map_state == -2 ? 0 : part_lit(c);
+    const int down = latch && g_shown[c->target];
+    const double pad = g_u * 0.04;
+    part_box(c, &x, &y, &w, &h);
+    if (down) y += g_u * 0.05;
+    rrect(dc, x + pad, y + pad, w - 2 * pad, h - 2 * pad, g_u * 0.14, lit ? C_ACCENT_D : mix(C_KEY, RGB(0, 0, 0), 40),
+          mix(C_DECK_D, RGB(0, 0, 0), 55), 1.0);
+    rrect(dc, x + pad + g_u * 0.05, y + pad + g_u * 0.03, w - 2 * pad - g_u * 0.1, h - 2 * pad - g_u * 0.12,
+          g_u * 0.12, lit ? C_ACCENT : (down ? mix(C_KEY, RGB(255, 255, 255), 4) : mix(C_KEY, RGB(255, 255, 255), 11)),
+          lit ? C_ACCENT : C_KEY, 0);
+    if (latch) {
+        /* the SHIFT LOCK lamp, small and lit while latched */
+        const double lx = x + w - g_u * 0.2, ly = y + g_u * 0.2;
+        ellipse(dc, lx, ly, g_u * 0.09, g_u * 0.09, g_shown[c->target] ? RGB(0xff, 0x4a, 0x3c) : RGB(0x4a, 0x14, 0x12),
+                RGB(0x20, 0x08, 0x08), 0.6);
+    }
+}
+
+/* A joystick base with its nub, moved toward the held direction. */
+static void art_stick(HDC dc, const osi_control *c)
+{
+    const int port = c->port;
+    const double cx = g_disc[port].cx, cy = g_disc[port].cy, r = g_disc[port].r;
+    double dx = (int)(g_shown[OSI_TARGET_JOY(port, OSI_JOY_RIGHT)] != 0) - (int)(g_shown[OSI_TARGET_JOY(port, OSI_JOY_LEFT)] != 0);
+    double dy = (int)(g_shown[OSI_TARGET_JOY(port, OSI_JOY_DOWN)] != 0) - (int)(g_shown[OSI_TARGET_JOY(port, OSI_JOY_UP)] != 0);
+    const double len = sqrt(dx * dx + dy * dy);
+    if (len > 0) { dx /= len; dy /= len; }
+    ellipse(dc, cx, cy, r, r, RGB(0x1c, 0x1b, 0x20), RGB(0x08, 0x08, 0x0a), 1.5);
+    ellipse(dc, cx, cy, r * 0.82, r * 0.82, RGB(0x2a, 0x29, 0x30), RGB(0x14, 0x14, 0x18), 1.0);
+    ellipse(dc, cx + dx * r * 0.18, cy + dy * r * 0.18, r * 0.34, r * 0.34, len > 0 ? C_ACCENT_D : RGB(0x0e, 0x0d, 0x12),
+            len > 0 ? C_ACCENT : RGB(0x50, 0x50, 0x58), 1.0);
+    ellipse(dc, cx + dx * r * 0.18 - r * 0.07, cy + dy * r * 0.18 - r * 0.09, r * 0.13, r * 0.13,
+            len > 0 ? C_ACCENT : RGB(0x4a, 0x4a, 0x52), RGB(0x4a, 0x4a, 0x52), 0);
+}
+
+static void art_joy_dir(HDC dc, const osi_control *c)
+{
+    double x, y, w, h;
+    const int lit = part_lit(c);
+    int dir = 0;
+    part_box(c, &x, &y, &w, &h);
+    if (c->act_mask == (1u << OSI_JOY_DOWN)) dir = 1;
+    else if (c->act_mask == (1u << OSI_JOY_LEFT)) dir = 2;
+    else if (c->act_mask == (1u << OSI_JOY_RIGHT)) dir = 3;
+    rrect(dc, x, y, w, h, g_u * 0.14, lit ? C_ACCENT : RGB(0x3a, 0x39, 0x40), lit ? C_ACCENT_D : RGB(0x64, 0x63, 0x6c), 1.0);
+    if (!(binding_mode() && c->target >= 0))
+        tri(dc, x + w / 2, y + h / 2, w * 0.24, h * 0.17, dir, lit ? C_ON_ACC : RGB(0xe8, 0xe8, 0xe8));
+}
+
+static void art_fire(HDC dc, const osi_control *c)
+{
+    double x, y, w, h;
+    const int lit = part_lit(c);
+    part_box(c, &x, &y, &w, &h);
+    ellipse(dc, x + w / 2, y + h / 2, w / 2, h / 2, lit ? C_ACCENT_D : RGB(0x6c, 0x10, 0x0c), RGB(0x2a, 0x06, 0x04), 1.2);
+    ellipse(dc, x + w / 2, y + h / 2 - h * 0.03, w * 0.42, h * 0.42, lit ? C_ACCENT : RGB(0xc4, 0x1f, 0x16),
+            lit ? C_ACCENT : RGB(0xc4, 0x1f, 0x16), 0);
+    ellipse(dc, x + w * 0.42, y + h * 0.36, w * 0.14, h * 0.1, lit ? mix(C_ACCENT, RGB(255, 255, 255), 50) : RGB(0xee, 0x6a, 0x5a),
+            RGB(0xee, 0x6a, 0x5a), 0);
+}
+
+/* The keyboard and the joysticks, supersampled. */
+static void art_all(HDC dc)
+{
+    int i;
     for (i = 0; i < g_nlayout; i++) {
         const osi_control *c = &g_layout[i];
-        double x, y, w, h;
-        if (c->kind != OSI_CTL_CAPTION || c->port != port) continue;
-        part_box(c, &x, &y, &w, &h);
-        rrect(dc, x - u * 0.2, y - u * 0.1, w + u * 0.4, ((double)g_lh - c->y) * u + u * 0.2, u * 0.3, C_BLOCK,
-              C_CASE_E, 1.0);
+        if (c->kind == OSI_CTL_DECK) art_deck(dc, c);
     }
-
-    /* from above: the well, the eight wedges, the cap */
-    ellipse(dc, cx, cy, R * 1.04, R * 1.04, C_WELL, C_CASE_E, 1.0);
     for (i = 0; i < g_nlayout; i++) {
         const osi_control *c = &g_layout[i];
-        if (c->kind != OSI_CTL_DIRECTION || c->port != port) continue;
-        {
-            const int lit = part_lit(c);
-            wedge(dc, cx, cy, R, wedge_sector(c->act_mask), lit ? C_ACCENT : C_PART, lit ? C_ACCENT_D : C_PART_E);
-        }
-    }
-    ellipse(dc, cx, cy, R * 0.5, R * 0.5, C_WELL, C_WELL, 0);
-
-    {
-        held_vector(held, &dx, &dy);
-        kx = cx + dx * R * 0.2;
-        ky = cy + dy * R * 0.2;
-        rk = R * 0.5 * 0.8 * (pushed && !pulled ? 0.84 : pulled && !pushed ? 1.18 : 1.0);
-        if (ccw && !cw) ang = -25.0;
-        else if (cw && !ccw) ang = 25.0;
-        {
-            const int lit = (pushed != pulled);
-            const double a = ang * PI_D / 180.0;
-            POINT mark[2];
-            ellipse(dc, kx, ky, rk + u * 0.08, rk + u * 0.08, RGB(0x0a, 0x0a, 0x0c), RGB(0x0a, 0x0a, 0x0c), 0);
-            ellipse(dc, kx, ky, rk, rk, lit ? C_ACCENT_D : C_KNOB, lit ? C_ACCENT : C_PART_E, 1.0);
-            ellipse(dc, kx - rk * 0.18, ky - rk * 0.2, rk * 0.62, rk * 0.62, lit ? C_ACCENT : C_KNOB_HI,
-                    lit ? C_ACCENT : C_KNOB_HI, 0);
-            mark[0].x = AX(kx + rk * 0.18 * sin(a));
-            mark[0].y = AY(ky - rk * 0.18 * cos(a));
-            mark[1].x = AX(kx + rk * 0.86 * sin(a));
-            mark[1].y = AY(ky - rk * 0.86 * cos(a));
-            stroke(dc, mark, 2, lit ? C_ON_ACC : RGB(0x1a, 0x1a, 0x1c), rk * 0.2);
-        }
-    }
-
-    /* the rest of this controller's parts */
-    for (i = 0; i < g_nlayout; i++) {
-        const osi_control *c = &g_layout[i];
-        double x, y, w, h;
-        const int lit = part_lit(c);
-        if (c->port != port) continue;
-        part_box(c, &x, &y, &w, &h);
-        if (c->kind == OSI_CTL_TWIST) {
-            const COLORREF glyph = lit ? C_ON_ACC : C_LIGHT;
-            rrect(dc, x + u * 0.04, y, w - u * 0.08, h, u * 0.2, lit ? C_ACCENT : C_PART, lit ? C_ACCENT_D : C_PART_E,
-                  1.0);
-            if (!mapping) {
-                const int left = (c->act_mask >> OSI_ACT_TWIST_CCW) & 1;
-                if (left) curved_arrow(dc, x + w / 2, y + h / 2, u * 0.34, 35, 290, glyph);
-                else curved_arrow(dc, x + w / 2, y + h / 2, u * 0.34, 145, -110, glyph);
-            }
-        } else if (c->kind == OSI_CTL_AXIS) {
-            const int up = (c->act_mask >> OSI_ACT_PULL) & 1;
-            rrect(dc, x, y, w, h, u * 0.2, lit ? C_ACCENT : C_PART, lit ? C_ACCENT_D : C_PART_E, 1.0);
-            if (!mapping)
-                tri(dc, x + w / 2, up ? y + h * 0.3 : y + h * 0.7, u * 0.26, u * 0.15, up,
-                    lit ? C_ON_ACC : C_LIGHT);
-        } else if (c->kind == OSI_CTL_SIDE) {
-            /* the handle between PULL and PUSH, the knob at its height */
-            const double mid = y + h / 2, span = h / 2 - u * 0.28;
-            const double ky2 = mid + (pushed && !pulled ? span : pulled && !pushed ? -span : 0.0);
-            const int lit2 = (pushed != pulled);
-            rrect(dc, x + w / 2 - u * 0.11, y - u * 0.1, u * 0.22, h + u * 0.2, u * 0.08, C_WELL, C_CASE_E, 1.0);
-            rrect(dc, x + w / 2 - u * 0.5, ky2 - u * 0.22, u * 1.0, u * 0.44, u * 0.2, lit2 ? C_ACCENT_D : C_KNOB,
-                  lit2 ? C_ACCENT : C_PART_E, 1.0);
-            rrect(dc, x + w / 2 - u * 0.36, ky2 - u * 0.15, u * 0.72, u * 0.14, u * 0.07, lit2 ? C_ACCENT : C_KNOB_HI,
-                  lit2 ? C_ACCENT : C_KNOB_HI, 0);
+        switch (c->kind) {
+        case OSI_CTL_PLATE: art_plate(dc, c); break;
+        case OSI_CTL_KEY: case OSI_CTL_LATCH: case OSI_CTL_BREAK: art_key(dc, c); break;
+        case OSI_CTL_STICK: art_stick(dc, c); break;
+        case OSI_CTL_JOY_DIR: art_joy_dir(dc, c); break;
+        case OSI_CTL_JOY_FIRE: art_fire(dc, c); break;
+        default: break;
         }
     }
 }
 
-static void art_panel(HDC dc)
+/* Text over a key: the shifted legend small above its label, a two-word label
+ * on two lines. In Map mode (or Show bindings) the key shows what drives it. */
+static void text_key(HDC dc, const osi_control *c, const RECT *r)
 {
-    int i;
-    const double u = g_u;
-    for (i = 0; i < g_nlayout; i++) {
-        const osi_control *c = &g_layout[i];
-        double x, y, w, h;
-        const int lit = part_lit(c);
-        if (c->kind != OSI_CTL_BUTTON && c->kind != OSI_CTL_RESET) continue;
-        part_box(c, &x, &y, &w, &h);
-        if (c->kind == OSI_CTL_RESET)
-            rrect(dc, x, y + u * 0.06, w, h - u * 0.06, u * 0.3, lit ? RGB(0xff, 0x5a, 0x4c) : RGB(0xa8, 0x2c, 0x24),
-                  RGB(0x4a, 0x10, 0x0c), 1.0);
-        else
-            rrect(dc, x, y + u * 0.06, w, h - u * 0.06, u * 0.3, lit ? C_ACCENT : RGB(0x1c, 0x1c, 0x1f),
-                  lit ? C_ACCENT_D : RGB(0x62, 0x62, 0x68), 1.0);
-        if (!lit)
-            rrect(dc, x + u * 0.12, y + u * 0.1, w - u * 0.24, u * 0.14, u * 0.07, c->kind == OSI_CTL_RESET
-                                                                                      ? RGB(0xc8, 0x50, 0x46)
-                                                                                      : RGB(0x38, 0x38, 0x3d),
-                  RGB(0, 0, 0), 0);
+    const int lit = c->kind == OSI_CTL_LATCH && g_map_state == -2 ? 0 : part_lit(c);
+    const COLORREF fg = lit ? C_ON_ACC : C_LEGEND;
+    char legend[96];
+    RECT cap = *r;
+    InflateRect(&cap, -S(2), -S(3));
+    if (binding_mode() && c->target >= 0) {
+        osi_controllers_binding_label(c->target, legend, sizeof legend);
+        SelectObject(dc, g_tiny);
+        SetTextColor(dc, fg);
+        text_block(dc, legend, &cap);
+        return;
+    }
+    if (!c->label || !c->label[0]) return;
+    SetTextColor(dc, fg);
+    if (strchr(c->label, ' ')) {
+        /* RUB OUT, LINE FEED, SHIFT LOCK: two lines, small */
+        char a[32], b[32];
+        const char *sp = strchr(c->label, ' ');
+        const size_t n = (size_t)(sp - c->label);
+        RECT l1 = cap, l2 = cap;
+        const int mid = (cap.top + cap.bottom) / 2;
+        snprintf(a, sizeof a, "%.*s", (int)(n < sizeof a ? n : sizeof a - 1), c->label);
+        snprintf(b, sizeof b, "%s", sp + 1);
+        l1.bottom = mid;
+        l2.top = mid;
+        SelectObject(dc, g_small);
+        text_line(dc, a, &l1, DT_CENTER);
+        text_line(dc, b, &l2, DT_CENTER);
+        return;
+    }
+    if (c->legend && c->legend[0]) {
+        /* shifted legend above, label centred-low */
+        RECT up = cap, low = cap;
+        const int mid = (cap.top + cap.bottom) / 2;
+        up.bottom = mid;
+        low.top = mid - S(2);
+        SelectObject(dc, g_legend);
+        SetTextColor(dc, lit ? C_ON_ACC : mix(C_LEGEND, C_KEY, 25));
+        text_line(dc, c->legend, &up, DT_CENTER);
+        SelectObject(dc, g_key);
+        SetTextColor(dc, fg);
+        text_line(dc, c->label, &low, DT_CENTER);
+    } else if (strlen(c->label) > 5) {
+        SelectObject(dc, g_micro);
+        text_line(dc, c->label, &cap, DT_CENTER);
+    } else if (strlen(c->label) > 3) {
+        SelectObject(dc, g_small);
+        text_line(dc, c->label, &cap, DT_CENTER);
+    } else {
+        SelectObject(dc, g_key);
+        text_line(dc, c->label, &cap, DT_CENTER);
     }
 }
 
-/* The case, its walnut strip, the plate behind the panel and the grain. */
-static void art_case(HDC dc)
-{
-    int i;
-    rrect(dc, g_case_rc.left, g_case_rc.top, g_case_rc.right - g_case_rc.left, g_case_rc.bottom - g_case_rc.top,
-          S(16), C_CASE, C_CASE_E, 1.5);
-    rrect(dc, g_wood_rc.left, g_wood_rc.top, g_wood_rc.right - g_wood_rc.left, g_wood_rc.bottom - g_wood_rc.top, S(5),
-          RGB(0x6a, 0x47, 0x2f), RGB(0x3a, 0x24, 0x16), 1.0);
-    for (i = g_wood_rc.left + S(24); i < g_wood_rc.right - S(40); i += S(53)) {
-        POINT a[2];
-        a[0].x = AX(i);
-        a[0].y = AY(g_wood_rc.top + S(5));
-        a[1].x = AX(i + S(22));
-        a[1].y = a[0].y;
-        stroke(dc, a, 2, RGB(0x57, 0x38, 0x24), 1.0);
-        a[0].x = AX(i + S(14));
-        a[0].y = AY(g_wood_rc.bottom - S(6));
-        a[1].x = AX(i + S(40));
-        a[1].y = a[0].y;
-        stroke(dc, a, 2, RGB(0x57, 0x38, 0x24), 1.0);
-    }
-    art_panel(dc);
-    art_controller(dc, 0);
-    art_controller(dc, 1);
-}
-
-/* The labels and numerals over the art, at the window's own size. */
+/* The labels over the art, at the window's own size. */
 static void text_parts(HDC dc)
 {
     int i;
@@ -546,82 +498,44 @@ static void text_parts(HDC dc)
     for (i = 0; i < g_nlayout; i++) {
         const osi_control *c = &g_layout[i];
         RECT r;
-        const int lit = part_lit(c);
         part_rect(c, &r);
         switch (c->kind) {
         case OSI_CTL_CAPTION:
             SelectObject(dc, g_bold);
-            SetTextColor(dc, C_LIGHT);
+            SetTextColor(dc, GetSysColor(COLOR_BTNTEXT));
             text_line(dc, c->label, &r, DT_LEFT);
             break;
-        case OSI_CTL_BUTTON:
-        case OSI_CTL_RESET: {
-            RECT cap = r, leg;
-            cap.bottom = r.top + (LONG)(g_u + 0.5);
-            SetRect(&leg, r.left - (int)(g_u * 0.3), cap.bottom + S(1), r.right + (int)(g_u * 0.3),
-                    cap.bottom + (int)(g_u * 0.62));
-            if (binding_mode() && c->target >= 0) {
-                char legend[96];
-                osi_controllers_binding_label(c->target, legend, sizeof legend);
-                SelectObject(dc, g_tiny);
-                SetTextColor(dc, lit ? C_ON_ACC : C_LIGHT);
-                text_block(dc, legend, &cap);
-            } else if (c->kind == OSI_CTL_BUTTON) {
-                SelectObject(dc, g_num);
-                SetTextColor(dc, lit ? C_ON_ACC : C_LIGHT);
-                text_line(dc, c->label, &cap, DT_CENTER);
-            }
-            SelectObject(dc, g_leg);
-            if (c->kind == OSI_CTL_RESET) {
-                SetTextColor(dc, C_ACCENT);                  /* RESET's legend is yellow */
-                text_line(dc, c->label, &leg, DT_CENTER);
-            } else {
-                SetTextColor(dc, C_DIM);
-                text_line(dc, c->legend, &leg, DT_CENTER);
-            }
+        case OSI_CTL_PLATE: {
+            /* "CHALLENGER   1P" in heavy block letters, spread across the plate */
+            RECT t = r;
+            SelectObject(dc, g_plate);
+            SetTextColor(dc, C_PLATE_T);
+            text_line(dc, c->label, &t, DT_CENTER);
             break;
         }
-        case OSI_CTL_AXIS:
+        case OSI_CTL_KEY: case OSI_CTL_LATCH: case OSI_CTL_BREAK:
+            text_key(dc, c, &r);
+            break;
+        case OSI_CTL_JOY_FIRE:
             if (binding_mode() && c->target >= 0) {
                 char legend[96];
                 osi_controllers_binding_label(c->target, legend, sizeof legend);
                 SelectObject(dc, g_tiny);
-                SetTextColor(dc, lit ? C_ON_ACC : C_LIGHT);
+                SetTextColor(dc, C_ON_ACC);
                 text_block(dc, legend, &r);
             } else {
-                const int up = (c->act_mask >> OSI_ACT_PULL) & 1;
-                RECT t = r;
-                if (up) t.top = r.top + (LONG)((r.bottom - r.top) * 0.52);
-                else t.bottom = r.top + (LONG)((r.bottom - r.top) * 0.48);
                 SelectObject(dc, g_small);
-                SetTextColor(dc, lit ? C_ON_ACC : C_LIGHT);
-                text_line(dc, c->label, &t, DT_CENTER);
+                SetTextColor(dc, part_lit(c) ? C_ON_ACC : C_LEGEND);
+                text_line(dc, c->label, &r, DT_CENTER);
             }
             break;
-        case OSI_CTL_TWIST:
-        case OSI_CTL_DIRECTION:
+        case OSI_CTL_JOY_DIR:
             if (binding_mode() && c->target >= 0) {
                 char legend[96];
                 osi_controllers_binding_label(c->target, legend, sizeof legend);
                 SelectObject(dc, g_tiny);
-                SetTextColor(dc, lit ? C_ON_ACC : C_LIGHT);
-                if (c->kind == OSI_CTL_DIRECTION) {
-                    /* a wedge's box is its bounding box: the legend sits at the middle of the sector */
-                    const int k = wedge_sector(c->act_mask);
-                    const double a = k * 45.0 * PI_D / 180.0, rad = g_disc[c->port].r * 0.76;
-                    const int px = (int)(g_disc[c->port].cx + rad * cos(a)), py = (int)(g_disc[c->port].cy - rad * sin(a));
-                    char *nl = strchr(legend, '\n');
-                    RECT t;
-                    const int lh = S(11), half = (int)(g_u * 0.62);
-                    /* a wedge is small: the key over the gamepad button, each on one line */
-                    if (nl) *nl = '\0';
-                    SetRect(&t, px - half, py - lh, px + half, py);
-                    text_line(dc, legend, &t, DT_CENTER | DT_END_ELLIPSIS);
-                    SetRect(&t, px - half, py, px + half, py + lh);
-                    if (nl) text_line(dc, nl + 1, &t, DT_CENTER | DT_END_ELLIPSIS);
-                } else {
-                    text_block(dc, legend, &r);
-                }
+                SetTextColor(dc, part_lit(c) ? C_ON_ACC : RGB(0xe8, 0xe8, 0xe8));
+                text_block(dc, legend, &r);
             }
             break;
         default:
@@ -664,7 +578,7 @@ static const char *strip_label(int b)
     case SB_MAP: return g_map_state == -2 ? "Map" : "Done";
     case SB_DEFAULTS: return "Defaults";
     case SB_SHOW: return "Show bindings";
-    case SB_ACT_CONFIG: return "Reset to CONFIG";
+    case SB_ACT_POWER: return "Power Cycle";
     case SB_ACT_STOP: return "Debugger Stop";
     default: return "Help";
     }
@@ -672,7 +586,7 @@ static const char *strip_label(int b)
 
 static int strip_target(int b)
 {
-    return b == SB_ACT_CONFIG ? OSI_TARGET_SYSACT(OSI_SYSACT_RESET_CONFIG)
+    return b == SB_ACT_POWER ? OSI_TARGET_SYSACT(OSI_SYSACT_POWER_CYCLE)
          : b == SB_ACT_STOP ? OSI_TARGET_SYSACT(OSI_SYSACT_DEBUG_STOP) : -1;
 }
 
@@ -754,7 +668,7 @@ static void paint_strip(HDC dc)
     text_line(dc, g_hint, &g_hint_rc, DT_LEFT | DT_END_ELLIPSIS);
 }
 
-/* The whole window: the console's art supersampled, its text, the strip. Only
+/* The whole window: the keyboard's art supersampled, its text, the strip. Only
  * what the update region needs is drawn. */
 static void paint_rect(HDC dc, const RECT *inv)
 {
@@ -769,7 +683,7 @@ static void paint_rect(HDC dc, const RECT *inv)
     FillRect(dc, inv, GetSysColorBrush(COLOR_BTNFACE));
     SetBkMode(dc, TRANSPARENT);
 
-    /* the art: the intersection with the case, at 2x */
+    /* the art: the intersection with the keyboard area, at 2x */
     IntersectRect(&art, inv, &g_case_rc);
     if (!IsRectEmpty(&art)) {
         const int w = art.right - art.left, h = art.bottom - art.top;
@@ -793,7 +707,7 @@ static void paint_rect(HDC dc, const RECT *inv)
             g_art_k = k;
             g_art_x = art.left;
             g_art_y = art.top;
-            art_case(mem);
+            art_all(mem);
             g_art_k = 1;
             SetStretchBltMode(dc, HALFTONE);
             SetBrushOrgEx(dc, 0, 0, NULL);
@@ -816,30 +730,24 @@ static void invalidate_part(int i)
     RECT r;
     if (!g_panel || i < 0 || i >= g_nlayout) return;
     part_rect(&g_layout[i], &r);
-    InflateRect(&r, S(14), S(14));
+    InflateRect(&r, S(4), S(4));
     InvalidateRect(g_panel, &r, FALSE);
 }
 
-static void invalidate_controller(int port)
+static void invalidate_stick(int port)
 {
     RECT r;
-    int i;
-    if (!g_panel) return;
-    for (i = 0; i < g_nlayout; i++)
-        if (g_layout[i].kind == OSI_CTL_CAPTION && g_layout[i].port == port) {
-            part_rect(&g_layout[i], &r);
-            r.left -= (int)g_u * 1 / 4;
-            r.right += (int)g_u * 1 / 4;
-            r.bottom = (int)(g_oy + g_lh * g_u) + (int)g_u / 4;
-            InvalidateRect(g_panel, &r, FALSE);
-        }
+    if (!g_panel || port < 0 || port >= OSI_PLAYERS) return;
+    SetRect(&r, (int)(g_disc[port].cx - g_disc[port].r) - S(2), (int)(g_disc[port].cy - g_disc[port].r) - S(2),
+            (int)(g_disc[port].cx + g_disc[port].r) + S(2), (int)(g_disc[port].cy + g_disc[port].r) + S(2));
+    InvalidateRect(g_panel, &r, FALSE);
 }
 
-static void set_pointer(int port, unsigned mask)
+static void set_stick(int port, unsigned mask)
 {
-    if (port < 0 || port > 1 || g_pointer[port] == mask) return;
-    g_pointer[port] = mask;
-    osisession_pointer_set(g_session, port, mask);
+    if (port < 0 || port >= OSI_PLAYERS || g_stick_mask[port] == mask) return;
+    g_stick_mask[port] = mask;
+    osisession_pointer_joy(g_session, port, mask);
 }
 
 /* Lets go of what the pointer holds in this window (only that: the main window
@@ -850,22 +758,20 @@ static void mouse_release(int fire_action)
     const int part = g_mouse_part, act = g_mouse_action, port = g_mouse_port;
     g_mouse_part = -1;
     g_mouse_port = -1;
-    g_mouse_btn = 0;
     g_mouse_action = -1;
-    set_pointer(0, 0);
-    set_pointer(1, 0);
+    set_stick(0, 0);
+    set_stick(1, 0);
     if (part >= 0 && part < g_nlayout) {
         const osi_control *c = &g_layout[part];
-        if (c->kind == OSI_CTL_BUTTON || c->kind == OSI_CTL_RESET)
-            osisession_press(g_session, c->target, 0);
+        if (c->target >= 0) osisession_pointer_press(g_session, c->target, 0);
         invalidate_part(part);
     }
     if (act >= 0) {
-        if (fire_action) osisession_sysaction_post(g_session, act == SB_ACT_CONFIG ? OSI_SYSACT_RESET_CONFIG
-                                                                                    : OSI_SYSACT_DEBUG_STOP);
+        if (fire_action) osisession_sysaction_post(g_session, act == SB_ACT_POWER ? OSI_SYSACT_POWER_CYCLE
+                                                                                   : OSI_SYSACT_DEBUG_STOP);
         if (g_panel) InvalidateRect(g_panel, &g_btn_rc[act], FALSE);
     }
-    if (port >= 0) invalidate_controller(port);
+    if (port >= 0) invalidate_stick(port);
 }
 
 static void set_hint(const char *text)
@@ -874,7 +780,7 @@ static void set_hint(const char *text)
     if (g_panel) InvalidateRect(g_panel, &g_hint_rc, FALSE);
 }
 
-#define IDLE_HINT "Drag the knob to tilt it, press it to push, right-press to pull, wheel to twist. Map rebinds."
+#define IDLE_HINT "Click a key to press it; drag a joystick base to tilt it. Map rebinds."
 
 static void set_map_state(int state)
 {
@@ -914,12 +820,12 @@ static void bound_hint(const char *what, const char *stolen)
 
 static int machine_now(void)
 {
-    const int m = osisession_get_int(g_session, "machine", OSI_MACHINE_OSI);
-    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_OSI;
+    const int m = osisession_get_int(g_session, "machine", OSI_MACHINE_C1P_SERIES2);
+    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_C1P_SERIES2;
 }
 
-/* The case with the console in it, the gamepad rows, the Map row: the window
- * is this size always. */
+/* The keyboard and joysticks, the gamepad rows, the Map row: the window is
+ * this size always. */
 static void layout_static(void)
 {
     const int left = S(MARGIN);
@@ -928,20 +834,18 @@ static void layout_static(void)
 
     g_layout = osisession_controls_layout(machine_now(), &g_nlayout, &g_lw, &g_lh);
     g_u = (double)U96 * g_dpi / 96.0;
-    content_w = (int)ceil((double)g_lw * g_u) + 2 * S(CASE_PAD);
+    content_w = (int)ceil((double)g_lw * g_u);
     g_total_w = 2 * left + content_w;
 
-    SetRect(&g_case_rc, left, y, left + content_w, 0);
-    SetRect(&g_wood_rc, g_case_rc.left + S(10), g_case_rc.top + S(10), g_case_rc.right - S(10),
-            g_case_rc.top + S(10) + S(WOOD_H));
-    g_ox = g_case_rc.left + S(CASE_PAD);
-    g_oy = g_wood_rc.bottom + S(16);
-    g_case_rc.bottom = (int)ceil(g_oy + (double)g_lh * g_u) + S(CASE_PAD);
-    y = g_case_rc.bottom + S(12);
+    g_ox = left;
+    g_oy = y;
+    SetRect(&g_case_rc, left, y, left + content_w, (int)ceil(y + (double)g_lh * g_u));
+    InflateRect(&g_case_rc, S(2), S(2));
+    y = (int)ceil(y + (double)g_lh * g_u) + S(10);
 
     for (i = 0; i < g_nlayout; i++) {
         const osi_control *c = &g_layout[i];
-        if (c->kind == OSI_CTL_STICK && c->port >= 0 && c->port < 2) {
+        if (c->kind == OSI_CTL_STICK && c->port >= 0 && c->port < OSI_PLAYERS) {
             g_disc[c->port].cx = g_ox + ((double)c->x + c->w / 2) * g_u;
             g_disc[c->port].cy = g_oy + ((double)c->y + c->h / 2) * g_u;
             g_disc[c->port].r = (double)c->w / 2 * g_u;
@@ -976,6 +880,7 @@ static void rebuild(void)
     g_built_machine = machine_now();
     make_fonts();
     layout_static();
+    memset(g_shown, 0, sizeof g_shown);
     if (g_panel) {
         InvalidateRect(g_panel, NULL, FALSE);
         refresh_held();
@@ -984,33 +889,21 @@ static void rebuild(void)
 
 /* ---- polling -------------------------------------------------------------------------- */
 
-/* What the console sees held, lit. */
+/* What the machine sees held, lit. */
 static void refresh_held(void)
 {
-    unsigned held[2], keys = 0;
-    int port, k, reset;
+    int i;
     if (!g_panel || g_map_state != -2) return;
-    for (port = 0; port < 2; port++)
-        held[port] = osisession_buttons_held(g_session, port);
-    for (k = 0; k < OSI_KEY_COUNT; k++)
-        if (osisession_key_held(g_session, k)) keys |= 1u << k;
-    reset = osisession_switch_held(g_session, OSI_SW_RESET) != 0;
-    for (port = 0; port < 2; port++)
-        if (held[port] != g_shown_held[port]) {
-            g_shown_held[port] = held[port];
-            invalidate_controller(port);
+    for (i = 0; i < g_nlayout; i++) {
+        const osi_control *c = &g_layout[i];
+        unsigned char now;
+        if (c->target < 0) continue;
+        now = osisession_target_held(g_session, c->target) != 0;
+        if (now != g_shown[c->target]) {
+            g_shown[c->target] = now;
+            invalidate_part(i);
+            if (c->port >= 0 && c->kind != OSI_CTL_STICK) invalidate_stick(c->port);
         }
-    if (keys != g_shown_keys || reset != g_shown_reset) {
-        int i;
-        for (i = 0; i < g_nlayout; i++) {
-            const osi_control *c = &g_layout[i];
-            if (c->kind == OSI_CTL_BUTTON && (((keys ^ g_shown_keys) >> (c->target - OSI_TARGET_KEY(0))) & 1))
-                invalidate_part(i);
-            else if (c->kind == OSI_CTL_RESET && reset != g_shown_reset)
-                invalidate_part(i);
-        }
-        g_shown_keys = keys;
-        g_shown_reset = reset;
     }
 }
 
@@ -1095,7 +988,8 @@ static int panel_key(UINT msg, WPARAM vk, LPARAM lp)
         return 1;
     }
     if (osi_app_key(vk)) {
-        /* the main window's shortcuts, as if it had the focus */
+        /* the main window's shortcuts, as if it had the focus (F1 is this window's own Help) */
+        if (vk == VK_F1) return 0;
         if (g_parent && down) SendMessageA(g_parent, msg, vk, lp);
         return 1;
     }
@@ -1149,34 +1043,13 @@ static int part_at(POINT p)
     return osisession_controls_hit(machine_now(), (float)((p.x - g_ox) / g_u), (float)((p.y - g_oy) / g_u));
 }
 
-/* The controller whose block (the whole of both its views) holds the point,
- * or -1. */
-static int controller_at(POINT p)
-{
-    int i;
-    const double ux = (p.x - g_ox) / g_u, uy = (p.y - g_oy) / g_u;
-    for (i = 0; i < g_nlayout; i++) {
-        const osi_control *c = &g_layout[i];
-        if (c->kind == OSI_CTL_CAPTION && ux >= c->x && ux < c->x + c->w && uy >= c->y && uy < g_lh)
-            return c->port;
-    }
-    return -1;
-}
-
-/* A stick drag: where the pointer is on the disc decides what is held. On the
- * knob cap (the inner half) the pressed button works the plunger -- left
- * pushes, right pulls; out over the wedges, and beyond them while dragging,
- * the stick is tilted eight ways with nothing near the middle. */
+/* A stick drag: where the pointer is from the base's centre decides which of
+ * the eight directions is held, none near the middle. */
 static void stick_follow(int port, POINT p)
 {
     const double dx = p.x - g_disc[port].cx, dy = p.y - g_disc[port].cy, r = g_disc[port].r;
-    unsigned mask;
-    if (sqrt(dx * dx + dy * dy) < r * 0.5)
-        mask = 1u << (g_mouse_btn == 2 ? OSI_ACT_PULL : OSI_ACT_PUSH);
-    else
-        mask = osisession_stick_from_vector((float)dx, (float)dy, (float)r);
-    set_pointer(port, mask);
-    invalidate_controller(port);
+    set_stick(port, osisession_stick_from_vector((float)dx, (float)dy, (float)r));
+    invalidate_stick(port);
 }
 
 static void mouse_down(HWND hwnd, POINT p, int button)
@@ -1226,34 +1099,28 @@ static void mouse_down(HWND hwnd, POINT p, int button)
         }
 
     i = part_at(p);
-    if (i < 0) return;
+    if (i < 0 || button != 1) return;
     {
         const osi_control *c = &g_layout[i];
         if (g_map_state != -2) {
             /* armed: picks (or changes) the target */
-            if (button == 1 && c->target >= 0 && c->kind != OSI_CTL_STICK) set_map_state(c->target);
+            if (c->target >= 0 && c->kind != OSI_CTL_STICK) set_map_state(c->target);
             return;
         }
         mouse_release(0);
         switch (c->kind) {
         case OSI_CTL_STICK:
-        case OSI_CTL_DIRECTION:
             g_mouse_port = c->port;
-            g_mouse_btn = button;
             stick_follow(c->port, p);
             break;
-        case OSI_CTL_BUTTON:
-        case OSI_CTL_RESET:
-            if (button != 1) return;
+        case OSI_CTL_KEY:
+        case OSI_CTL_LATCH:
+        case OSI_CTL_BREAK:
+        case OSI_CTL_JOY_DIR:
+        case OSI_CTL_JOY_FIRE:
+            if (c->target < 0) return;
             g_mouse_part = i;
-            osisession_press(g_session, c->target, 1);
-            break;
-        case OSI_CTL_TWIST:
-        case OSI_CTL_AXIS:
-            if (button != 1) return;
-            g_mouse_part = i;
-            set_pointer(c->port, c->act_mask);
-            invalidate_controller(c->port);
+            osisession_pointer_press(g_session, c->target, 1);
             break;
         default:
             return;
@@ -1285,9 +1152,8 @@ static void mouse_move(HWND hwnd, POINT p)
     }
 }
 
-static void mouse_up(HWND hwnd, int button)
+static void mouse_up(HWND hwnd)
 {
-    if (g_mouse_port >= 0 && button != g_mouse_btn) return;     /* the other button */
     if (g_mouse_part >= 0 || g_mouse_port >= 0 || g_mouse_action >= 0) {
         mouse_release(1);
         refresh_held();
@@ -1328,11 +1194,11 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_ERASEBKGND:
         return 1;
 
-    case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: {
+    case WM_LBUTTONDOWN: {
         POINT p;
         p.x = GET_X_LPARAM(lp);
         p.y = GET_Y_LPARAM(lp);
-        mouse_down(hwnd, p, msg == WM_LBUTTONDOWN ? 1 : 2);
+        mouse_down(hwnd, p, 1);
         return 0;
     }
     case WM_MOUSEMOVE: {
@@ -1342,10 +1208,10 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         mouse_move(hwnd, p);
         return 0;
     }
-    case WM_LBUTTONUP: case WM_RBUTTONUP:
+    case WM_LBUTTONUP:
         /* released wherever the mouse ended up: capture means this arrives
          * even if the pointer left the part */
-        mouse_up(hwnd, msg == WM_LBUTTONUP ? 1 : 2);
+        mouse_up(hwnd);
         return 0;
     case WM_CAPTURECHANGED:
         /* lost the mouse some other way (Alt+Tab mid-press): let go */
@@ -1354,22 +1220,6 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             refresh_held();
         }
         return 0;
-    case WM_MOUSEWHEEL: {
-        /* a notch twists the controller under the pointer; a smooth wheel adds
-         * up to notches. Down is clockwise. */
-        POINT p;
-        int port;
-        p.x = GET_X_LPARAM(lp);
-        p.y = GET_Y_LPARAM(lp);
-        ScreenToClient(hwnd, &p);
-        port = g_map_state == -2 ? controller_at(p) : -1;
-        if (port < 0) return 0;
-        g_wheel_acc += GET_WHEEL_DELTA_WPARAM(wp);
-        while (g_wheel_acc >= WHEEL_DELTA) { osisession_twist_pulse(g_session, port, -1); g_wheel_acc -= WHEEL_DELTA; }
-        while (g_wheel_acc <= -WHEEL_DELTA) { osisession_twist_pulse(g_session, port, 1); g_wheel_acc += WHEEL_DELTA; }
-        return 0;
-    }
-
     case WM_TIMER:
         if (wp == IDT_CAPTURE) {
             int button;
@@ -1499,12 +1349,11 @@ static int create_panel(void)
                               CW_USEDEFAULT, CW_USEDEFAULT, want.right - want.left, want.bottom - want.top,
                               g_parent, NULL, inst, NULL);
     if (!g_panel) return 0;
-    osi_help_set_context(g_panel, "controllers", 0);    /* F1 is the console's RESET here */
+    osi_help_set_context(g_panel, "controllers", 1);
     rescale(osi_window_dpi(g_panel));    /* placed on another monitor than the main window */
     fit_client();
     memset(&g_pads_shown, 0, sizeof g_pads_shown);
-    g_shown_keys = g_shown_reset = 0;
-    memset(g_shown_held, 0, sizeof g_shown_held);
+    memset(g_shown, 0, sizeof g_shown);
     set_map_state(-2);
     return 1;
 }

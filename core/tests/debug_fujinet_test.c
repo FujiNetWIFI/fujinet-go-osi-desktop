@@ -1,24 +1,27 @@
 /*
- * debug_fujinet_test -- the debugger's FujiNet trace through the whole session:
- * an EXTERNAL FujiNet (the cartridge dials a stand-in on loopback, no built-in
- * runtime), CONFIG running on the stand-in BIOS, and the trace read the way the
- * Cart tab reads it -- from osisession_debugger(), polled. It must fill from
- * session start (no window open, the engine never attached), keep filling
- * after Reset to CONFIG, a restart and a debugger attach / detach, and survive
- * the engine's own power cycle hooks.
+ * debug_fujinet_test -- the FujiNet trace (osidebug_fujinet_trace) through the
+ * card's real link: a stand-in FujiNet on loopback accepts the card's
+ * connection, answers with a FujiBus frame, and the trace shows both directions
+ * from the start of the link, attached to the debugger or not, SLIP-decoded
+ * into packets. The C1P side is a little program that writes a request into the
+ * card's pipe (PUTC at $C200). Exit 77 (skipped) when loopback sockets are not
+ * available.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
-#if defined(_WIN32)
+#ifdef _WIN32
+#include <stdio.h>
 int main(void)
 {
-    printf("SKIP: POSIX sockets only\n");
+    printf("debug_fujinet_test: skipped on Windows\n");
     return 77;
 }
 #else
@@ -27,224 +30,233 @@ int main(void)
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
 
-#include "osidebug.h"
-#include "osisession.h"
-#include "fujitrace.h"
-#include "test_tmpdir.h"
+#include "debugger_internal.h"
+#include "fujibus.h"
 
-static int failures;
-static void check(int ok, const char *what)
+static int fails;
+#define CHECK(cond, ...)                                                       \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            printf("FAIL %s:%d: ", __FILE__, __LINE__);                        \
+            printf(__VA_ARGS__);                                               \
+            printf("\n");                                                      \
+            fails++;                                                           \
+        }                                                                      \
+    } while (0)
+
+static void sleep_ms(int msec)
 {
-    printf("%s: %s\n", ok ? "ok" : "FAIL", what);
-    if (!ok) failures++;
+    struct timespec tspec = { msec / 1000, (long)(msec % 1000) * 1000000L };
+    nanosleep(&tspec, NULL);
 }
 
-static void sleep_ms(int ms)
+/* ---- the stand-in FujiNet ---- */
+
+static int s_listen = -1;
+static atomic_int s_connected, s_stop;
+static atomic_int s_received;       /* bytes the card has sent */
+static atomic_int s_send_reply;     /* send an ACK now */
+static uint8_t s_ack[64];           /* the stand-in's reply: ACK from the FujiNet device */
+static size_t s_ack_len;
+
+static void *server_thread(void *arg)
 {
-    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
-    nanosleep(&ts, NULL);
-}
+    int conn;
 
-/* ---- a stand-in FujiNet: ACKs every request frame, for every console that dials in ---- */
+    (void)arg;
+    while (!atomic_load(&s_stop))
+    {
+        struct sockaddr_in peer;
+        socklen_t len = sizeof peer;
+        fd_set rdset;
+        struct timeval timeout = { 0, 100000 };
 
-typedef struct { int listen_fd; atomic_int stop; atomic_int dials; } fake_t;
+        FD_ZERO(&rdset);
+        FD_SET(s_listen, &rdset);
+        if (select(s_listen + 1, &rdset, NULL, NULL, &timeout) <= 0)
+            continue;
+        conn = accept(s_listen, (struct sockaddr *)&peer, &len);
+        if (conn < 0)
+            continue;
+        atomic_store(&s_connected, 1);
+        while (!atomic_load(&s_stop))
+        {
+            uint8_t buf[512];
+            struct timeval tv2 = { 0, 50000 };
 
-static size_t ack_frame(uint8_t *out)
-{
-    uint8_t pkt[7] = { 0x70, 0x06, 7, 0, 0, 0, 0 };
-    uint16_t ck = 0;
-    size_t o = 0;
-    for (int i = 0; i < 7; i++) {
-        ck = (uint16_t)(ck + pkt[i]);
-        ck = (uint16_t)((ck >> 8) + (ck & 0xFF));
-    }
-    pkt[4] = (uint8_t)ck;
-    out[o++] = 0xC0;
-    for (int i = 0; i < 7; i++) out[o++] = pkt[i];
-    out[o++] = 0xC0;
-    return o;
-}
-
-static void *fake_main(void *arg)
-{
-    fake_t *f = arg;
-    uint8_t c, reply[16];
-
-    for (;;) {
-        int ends = 0, fd = accept(f->listen_fd, NULL, NULL);
-
-        if (fd < 0 || atomic_load(&f->stop)) {
-            if (fd >= 0) close(fd);
-            break;
-        }
-        atomic_fetch_add(&f->dials, 1);
-        while (recv(fd, &c, 1, 0) == 1) {
-            if (c != 0xC0) continue;
-            if (++ends == 2) {
-                send(fd, reply, ack_frame(reply), 0);
-                ends = 0;
+            FD_ZERO(&rdset);
+            FD_SET(conn, &rdset);
+            if (select(conn + 1, &rdset, NULL, NULL, &tv2) > 0)
+            {
+                ssize_t num = recv(conn, buf, sizeof buf, 0);
+                if (num <= 0)
+                    break;
+                atomic_fetch_add(&s_received, (int)num);
+                /* answer whatever the card asks (its own SET_BOOT_MODE, the C1P's request) */
+                send(conn, s_ack, s_ack_len, 0);
             }
+            if (atomic_exchange(&s_send_reply, 0))
+                send(conn, s_ack, s_ack_len, 0);
         }
-        close(fd);
+        close(conn);
+        atomic_store(&s_connected, 0);
     }
     return NULL;
 }
 
-static int wait_stopped(osidebug *d, int want, int timeout_ms)
-{
-    int waited = 0;
+/* the C1P side: write a SLIP-framed FujiBus request (the frame the test builds at
+ * $0320, its length patched into the CPX) to the pipe's PUTC, then spin */
+static uint8_t k_prog[] = {
+    0xA2, 0x00,             /* 0300 LDX #$00 */
+    0xBD, 0x20, 0x03,       /* 0302 LDA $0320,X */
+    0x8D, 0x00, 0xC2,       /* 0305 STA $C200 */
+    0xE8,                   /* 0308 INX */
+    0xE0, 0x00,             /* 0309 CPX #len */
+    0xD0, 0xF5,             /* 030B BNE $0302 */
+    0x4C, 0x0D, 0x03,       /* 030D JMP $030D */
+};
+static uint8_t k_request[64];
+static size_t k_request_len;
 
-    while (waited < timeout_ms) {
-        if (!!osidebug_is_stopped(d) == want) return 1;
-        sleep_ms(2);
-        waited += 2;
+static int wait_packets(osidebug *dbg, int want_to, int want_from, int msec)
+{
+    osidebug_fuji_packet packets[64];
+
+    for (int waited = 0; waited < msec; waited += 20)
+    {
+        int num = osidebug_fujinet_trace(dbg, packets, 64), tocard = 0, from = 0;
+        for (int idx = 0; idx < num; idx++)
+        {
+            tocard += packets[idx].to_host;
+            from += !packets[idx].to_host;
+        }
+        if (tocard >= want_to && from >= want_from)
+            return 1;
+        sleep_ms(20);
     }
     return 0;
 }
 
-/* wait for the trace to hold packets newer than `after` (a serial) */
-static int wait_trace(osidebug *d, uint64_t after, int timeout_ms, osidebug_fuji_packet *pk, int *n)
-{
-    int waited = 0;
-
-    for (;;) {
-        *n = osidebug_fujinet_trace(d, pk, FUJITRACE_MAX);
-        if (*n && pk[*n - 1].serial > after)
-            return 1;
-        if (waited >= timeout_ms)
-            return 0;
-        sleep_ms(20);
-        waited += 20;
-    }
-}
-
 int main(void)
 {
-    static osidebug_fuji_packet pk[FUJITRACE_MAX];
-    char cfg[512], data[512], addr[64];
-    osisession_paths paths;
-    osisession_start_opts opts;
-    struct sockaddr_in sin;
-    socklen_t len = sizeof sin;
-    int one = 1, n, real = 0;
-    uint64_t mark;
-    pthread_t th;
-    fake_t fake;
-    osisession *s;
-    osidebug *d;
+    struct sockaddr_in addr;
+    socklen_t alen = sizeof addr;
+    pthread_t thread;
+    osi_host_opts_t opts;
+    osidebug *dbg;
+    osidebug_fuji_packet packets[64];
+    char hostport[64];
+    int num;
 
-    memset(&fake, 0, sizeof fake);
-    fake.listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    memset(&sin, 0, sizeof sin);
-    sin.sin_family = AF_INET;
-    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    setsockopt(fake.listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    if (fake.listen_fd < 0 || bind(fake.listen_fd, (struct sockaddr *)&sin, sizeof sin) != 0 ||
-        listen(fake.listen_fd, 4) != 0 || getsockname(fake.listen_fd, (struct sockaddr *)&sin, &len) != 0 ||
-        pthread_create(&th, NULL, fake_main, &fake) != 0) {
-        printf("SKIP: no loopback listener\n");
+    s_listen = socket(AF_INET, SOCK_STREAM, 0);
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (s_listen < 0 || bind(s_listen, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(s_listen, 2) != 0 ||
+        getsockname(s_listen, (struct sockaddr *)&addr, &alen) != 0)
+    {
+        printf("debug_fujinet_test: no loopback sockets here\n");
         return 77;
     }
-    snprintf(addr, sizeof addr, "127.0.0.1:%d", (int)ntohs(sin.sin_port));
-    /* a real fujinet-pc instead of the stand-in, for a local run: OSI_TEST_EXTERNAL=host:port
-     * (a PRIVATE one, never a shared port) */
-    if (getenv("OSI_TEST_EXTERNAL") && *getenv("OSI_TEST_EXTERNAL")) {
-        snprintf(addr, sizeof addr, "%s", getenv("OSI_TEST_EXTERNAL"));
-        real = 1;
+    k_request_len = fujibus_build_request(FUJI_DEVICEID_FUJINET, CMD_FUJI_GET_ADAPTERCONFIG_EXTENDED, NULL, 0, NULL, 0,
+                                          k_request, sizeof k_request);
+    s_ack_len = fujibus_build_request(FUJI_DEVICEID_FUJINET, CMD_FUJI_ACK, NULL, 0, (const uint8_t *)"OK!", 3, s_ack,
+                                      sizeof s_ack);
+    CHECK(k_request_len > 6 && s_ack_len > 6, "the test's frames: %zu and %zu bytes", k_request_len, s_ack_len);
+    k_prog[10] = (uint8_t)k_request_len;
+    snprintf(hostport, sizeof hostport, "127.0.0.1:%u", ntohs(addr.sin_port));
+    pthread_create(&thread, NULL, server_thread, NULL);
+
+    /* the trace is on from the start: install it before the machine exists */
+    dbg = osidebug_create();
+    osidebug_fujinet_install(dbg);
+    CHECK(osidebug_fujinet_trace(dbg, packets, 64) == 0, "an empty trace");
+    memset(&opts, 0, sizeof opts);
+    opts.m.machine = OSI_MACHINE_C1P_SERIES2;
+    opts.m.ram_kb = 8;
+    opts.card = true;
+    opts.card_saved = C1P_SET_ALL;
+    opts.boip_hostport = hostport;
+    if (osi_host_start(&opts) != 0)
+    {
+        printf("FAIL: start: %s\n", osi_host_last_error());
+        return 1;
     }
-
-    test_tmpdir(cfg, sizeof cfg, "dfcfg");
-    test_tmpdir(data, sizeof data, "dfdata");
-    memset(&paths, 0, sizeof paths);
-    paths.config_dir = cfg;
-    paths.data_dir = data;
-    s = osisession_new(&paths);
-    if (!s) return 1;
-
-    osisession_default_opts(s, &opts);
-    opts.enable_audio = 0;
-    opts.enable_gamepad = 0;
-    opts.external_fujinet = 1;
-    opts.boip_connect = addr;
-    check(osisession_start(s, &opts) == 0 && osisession_fujinet_external(s), "starts with an external FujiNet");
-    d = osisession_debugger(s);
-    check(d != NULL && !osidebug_is_attached(d), "the engine exists and no window holds it");
-
-    if (osisession_missing(s)) {
-        char why[160];
-        osisession_missing_reason(s, why, sizeof why);
-        printf("note: the stand-in cannot run CONFIG here (%s): skipped\n", why);
-        osisession_stop(s);
-        osisession_free(s);
-        return 77;
-    }
-
-    check(wait_trace(d, 0, 15000, pk, &n), "CONFIG's exchanges with the external FujiNet are in the trace");
-    for (int waited = 0; n < 2 && waited < 15000; waited += 20) {   /* the reply may lag the request */
+    for (int waited = 0; waited < 5000 && !atomic_load(&s_connected); waited += 20)
         sleep_ms(20);
-        n = osidebug_fujinet_trace(d, pk, FUJITRACE_MAX);
+    CHECK(atomic_load(&s_connected), "the card dialled the stand-in");
+    {
+        char state[2048];
+        osidebug_fujinet_state(dbg, state, sizeof state);
+        CHECK(strstr(state, "Link         up") != NULL || strstr(state, "Link         down") != NULL, "state text: %s", state);
     }
-    check(n >= 2 && !pk[0].to_host && pk[0].device >= 0 && pk[0].text[0], "the first is a request from the Channel F");
-    if (n)
-        printf("      %d packets, first '%s'\n", n, pk[0].text);
-    mark = n ? pk[n - 1].serial : 0;
 
-    /* a debugger window opens: what was recorded before it is still there */
-    osidebug_attach(d);
-    check(osidebug_is_attached(d), "attach");
-    check(osidebug_fujinet_trace(d, pk, FUJITRACE_MAX) >= n, "the packets from before the attach are still in the trace");
-    osidebug_detach(d);
-    check(osidebug_fujinet_trace(d, pk, FUJITRACE_MAX) >= 2, "and after the detach");
-
-    /* Reset to CONFIG: a power cycle with a new machine and a new dial */
-    osidebug_fujinet_trace_clear(d);
-    check(osisession_reset_to_config(s) == 0, "Reset to CONFIG");
-    check(wait_trace(d, mark, 15000, pk, &n), "the trace fills after a power cycle");
-    mark = n ? pk[n - 1].serial : mark;
-
-    /* the same with a window attached across the cycle */
-    osidebug_attach(d);
-    osidebug_resume(d);
-    osidebug_fujinet_trace_clear(d);
-    check(osisession_reset_to_config(s) == 0, "Reset to CONFIG with the debugger attached");
+    /* what the card sends on its own at link-up shows without a debugger window */
     sleep_ms(300);
-    osidebug_resume(d);
-    check(wait_trace(d, mark, 15000, pk, &n), "and with the debugger attached");
-    mark = n ? pk[n - 1].serial : mark;
-    osidebug_detach(d);
+    num = osidebug_fujinet_trace(dbg, packets, 64);
+    CHECK(num >= 1 && !packets[0].to_host && packets[0].command == CMD_FUJI_SET_BOOT_MODE, "the card's own request is the first packet (%d)", num);
 
-    /* a restart of the whole session */
-    osisession_stop(s);
-    osidebug_fujinet_trace_clear(d);
-    check(osisession_start(s, &opts) == 0, "restart");
-    check(osisession_debugger(s) == d, "the same engine");
-    check(wait_trace(d, mark, 15000, pk, &n), "the trace fills after a stop and a start");
-    mark = n ? pk[n - 1].serial : mark;
+    /* the C1P writes a request; the card sends it on */
+    osidebug_attach(dbg);
+    sleep_ms(200);
+    osi_host_lock();
+    {
+        osi_machine_t *mach = osi_host_machine();
+        for (unsigned idx = 0; idx < sizeof k_prog; idx++)
+            osi_machine_poke(mach, OSI_PEEK_CPU, 0x0300 + idx, k_prog[idx]);
+        for (unsigned idx = 0; idx < k_request_len; idx++)
+            osi_machine_poke(mach, OSI_PEEK_CPU, 0x0320 + idx, k_request[idx]);
+    }
+    osi_host_unlock();
+    osidebug_cpu_set(dbg, OSI_REG_PC, 0x0300);
+    osidebug_resume(dbg);
+    CHECK(wait_packets(dbg, 1, 3, 8000), "the request and the replies show in the trace");
+    sleep_ms(500);
+    num = osidebug_fujinet_trace(dbg, packets, 64);
+    {
+        int found = 0;
+        for (int idx = 0; idx < num; idx++)
+            if (!packets[idx].to_host && packets[idx].device == 0x70 && packets[idx].command == 0xC4)
+            {
+                found = 1;
+                CHECK(!strncmp(packets[idx].text, "C1P \xe2\x86\x92 FujiNet 70 C4 ", 20) && packets[idx].nbytes == (int)k_request_len - 2,
+                      "the request: %s (%d bytes)", packets[idx].text, packets[idx].nbytes);
+            }
+        CHECK(found, "the request's header is decoded");
+    }
+    CHECK(atomic_load(&s_received) > 0, "the stand-in received bytes");
 
-    /* the window is open before the machine starts (the engine stops it on its first
-     * instruction); nothing is exchanged until Run, and then everything is */
-    osisession_stop(s);
-    osidebug_fujinet_trace_clear(d);
-    osidebug_attach(d);
-    check(osisession_start(s, &opts) == 0, "restart with the debugger attached");
-    check(wait_stopped(d, 1, 5000), "the new machine stops on its first instruction");
-    sleep_ms(300);
-    check(osidebug_fujinet_trace(d, pk, FUJITRACE_MAX) == 0, "and nothing has been exchanged yet");
-    osidebug_resume(d);
-    check(wait_trace(d, mark, 15000, pk, &n), "after Run the trace fills");
-    osidebug_detach(d);
-    check(real || atomic_load(&fake.dials) >= 4, "(the cartridge dialled the external FujiNet each time)");
+    /* the reply comes back */
+    CHECK(wait_packets(dbg, 1, 0, 5000), "a reply shows in the trace");
+    num = osidebug_fujinet_trace(dbg, packets, 64);
+    {
+        int found = 0;
+        for (int idx = 0; idx < num; idx++)
+            if (packets[idx].to_host && packets[idx].device == 0x70 && packets[idx].command == CMD_FUJI_ACK)
+            {
+                found = 1;
+                CHECK(!strncmp(packets[idx].text, "FujiNet \xe2\x86\x92 C1P 70 06", 21) && packets[idx].nbytes == (int)s_ack_len - 2 && packets[idx].serial > 0,
+                      "the reply: %s", packets[idx].text);
+            }
+        CHECK(found, "the reply is decoded");
+    }
 
-    osisession_stop(s);
-    osisession_free(s);
-    atomic_store(&fake.stop, 1);
-    shutdown(fake.listen_fd, SHUT_RDWR);
-    close(fake.listen_fd);
-    pthread_join(th, NULL);
-    printf("%d failure(s)\n", failures);
-    return failures ? 1 : 0;
+    /* detach, and the trace goes on and survives; clear empties it */
+    osidebug_detach(dbg);
+    CHECK(osidebug_fujinet_trace(dbg, packets, 64) >= 2, "the trace survives a detach");
+    osidebug_fujinet_trace_clear(dbg);
+    CHECK(osidebug_fujinet_trace(dbg, packets, 64) == 0, "clear");
+    atomic_store(&s_send_reply, 1);
+    CHECK(wait_packets(dbg, 1, 0, 5000), "and it records on after a clear, with no window attached");
+
+    osidebug_free(dbg);
+    osi_host_stop();
+    atomic_store(&s_stop, 1);
+    pthread_join(thread, NULL);
+    close(s_listen);
+    printf(fails ? "debug_fujinet_test: %d failed\n" : "debug_fujinet_test: ok\n", fails);
+    return fails != 0;
 }
 #endif

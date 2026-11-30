@@ -1,30 +1,28 @@
 /*
- * Debugger window (Qt6 Widgets) over the Fairchild F8 / Channel F video
- * debugger engine, via core/include/osidebug.h. Mirrors the GNOME one tab for
- * tab, and follows the Studio II, SMS and Astrocade KDE debuggers.
+ * Debugger window (Qt6 Widgets) over the 6502 / Challenger 1P debugger engine,
+ * via core/include/osidebug.h. Mirrors the GNOME one tab for tab, and follows
+ * the sibling KDE debuggers.
  *
  * Tabs, in this order (OSI_DEBUGGER_TAB picks the one a window opens on, by
  * index or by name -- 0 console, 1 disassembly, 2 memory, 3 breakpoints,
- * 4 watches, 5 cart, 6 trace, 7 history, 8 video, 9 sound, 10 symbols,
+ * 4 watches, 5 card, 6 trace, 7 history, 8 video, 9 sound, 10 symbols,
  * 11 fujinet -- or by the start of a label): the Console (the engine's command
  * line, with a history and Tab completion), the Disassembly (click a line to
  * select it for Run to Cursor; click its left edge, double-click it or press
- * F9 for its breakpoint), Memory (five spaces: PROG, SCRATCH, VRAM, CART and
- * IO; Go to a label / address / range, a hex or text search, Poke; the
- * SCRATCH space adds the 8 x 8 octal scratchpad grid and the K stack),
- * Breakpoints (execute, read, write, access, port IN and OUT, VRAM and
- * scratchpad writes, with a condition), Watches (a value list, Break on
- * change), Cart & I/O (the Videocart or the FujiNet cartridge, the memory map,
- * the controllers and panel, the ports, the 2102 latch, the I/O log), Trace
- * and History (the engine's instruction ring: live, and read at a stop),
- * Video (the VRAM's pictures, inspector, registers, colours, lines and
- * writes), Sound (the beeper), Symbols (every label, filtered) and FujiNet
- * (the FujiBus packets on the cartridge's link). The registers sit in a strip
- * under the tabs, on every one of them. Any tab can be popped out into a
- * window of its own (OSI_POPOUT names one at start). The toolbar carries the
- * stepping controls, Break at, symbol loading and Save; the family's keys
- * apply (F5 run/stop, F7 step, F8 step over, Shift+F8 step out, Shift+F7
- * frame, F9 breakpoint, F12 close).
+ * F9 for its breakpoint), Memory (four spaces: CPU, VRAM, COLOR and CARD; Go
+ * to a label / address / range, a hex or text search, Poke), Breakpoints
+ * (exec, read, write, access over CPU addresses, with a condition), Watches (a
+ * value list, Break on change), Card & I/O (the keyboard matrix, the
+ * registers, the FujiNet card's RAM, floppy and pipe, the memory map, the I/O
+ * log), Trace and History (the engine's instruction ring: live, and read at a
+ * stop), Video (the screen memory's pictures, inspector, registers, colours,
+ * rows and writes), Sound (the DAC and the 630's tone), Symbols (every label,
+ * filtered) and FujiNet (the FujiBus packets on the card's link). The
+ * registers sit in a strip under the tabs, on every one of them. Any tab can
+ * be popped out into a window of its own (OSI_POPOUT names one at start). The
+ * toolbar carries the stepping controls, Break at, symbol loading and Save; the
+ * family's keys apply (F5 run/stop, F7 step, F8 step over, Shift+F8 step out,
+ * Shift+F7 frame, F9 breakpoint, F12 close).
  *
  * Showing the window attaches (which stops the machine, as on every
  * sibling); hiding it detaches, which takes the breakpoints out of the core
@@ -40,7 +38,6 @@
 
 #include "DebuggerWindow.h"
 #include "ChipTabs.h"
-#include "ScratchPanel.h"
 #include "VideoTab.h"
 #include "../FujiNetWindows.h"
 #include "../help/HelpWindow.h"
@@ -84,7 +81,7 @@ extern "C" {
 
 
 #define DISASM_WINDOW 64        /* lines fetched; as many show as fit */
-#define MEM_MAX 0x18000         /* the largest space (CART: 64K image, 32K arena) */
+#define MEM_MAX 0x10000         /* the largest space (the CPU's 64K) */
 #define MEM_ROW_TEXT 140        /* bytes of text a Memory row can take */
 #define BP_MAX 256
 #define TRACE_MAX 512
@@ -96,7 +93,7 @@ extern "C" {
 namespace {
 
 enum {
-    TAB_CONSOLE, TAB_DISASM, TAB_MEMORY, TAB_BREAKS, TAB_WATCHES, TAB_CART, TAB_TRACE, TAB_HISTORY, TAB_VIDEO,
+    TAB_CONSOLE, TAB_DISASM, TAB_MEMORY, TAB_BREAKS, TAB_WATCHES, TAB_CARD, TAB_TRACE, TAB_HISTORY, TAB_VIDEO,
     TAB_SOUND, TAB_SYMBOLS, TAB_FUJINET, TAB_COUNT
 };
 
@@ -105,53 +102,49 @@ enum {
 const struct { const char *name, *label, *help; } kTabs[TAB_COUNT] = {
     { "console", "Console", "console" },           { "disassembly", "Disassembly", "disassembly" },
     { "memory", "Memory", "memory" },              { "breakpoints", "Breakpoints", "breakpoints" },
-    { "watches", "Watches", "watches" },           { "cart", "Cart & I/O", "cart" },
+    { "watches", "Watches", "watches" },           { "card", "Card & I/O", "card" },
     { "trace", "Trace", "trace" },                 { "history", "History", "history" },
     { "video", "Video", "video" },                 { "sound", "Sound", "sound" },
     { "symbols", "Symbols", "symbols" },           { "fujinet", "FujiNet", "fujinet" },
 };
 
 /* The register entries of the strip, in the order shown, and the osidebug_reg
- * each sets (A and W are hex bytes, ISAR is octal upper.lower, PC0/PC1/DC0/DC1
- * hex words). J, H, K and Q are the scratchpad grid's. */
+ * each sets (all hex). P's bits are the checkboxes beside it. */
 const struct { const char *name; int id, digits; const char *tip; } kRegs[] = {
-    { "PC", OSI_REG_PC, 4, "The instruction about to run (the CPU has already fetched its opcode, so PC0 is one more)" },
-    { "PC0", OSI_REG_PC0, 4, "The program counter as the bus sees it" },
-    { "PC1", OSI_REG_PC1, 4, "The one return address: PI copies PC0 here, POP copies it back" },
-    { "DC0", OSI_REG_DC0, 4, "The data counter" },
-    { "DC1", OSI_REG_DC1, 4, "The alternate data counter (XDC swaps them)" },
     { "A", OSI_REG_A, 2, "The accumulator" },
-    { "W", OSI_REG_W, 2, "Status: bit 0 S (1 = positive), 1 C, 2 Z, 3 O, 4 ICB" },
-    { "ISAR", OSI_REG_ISAR, 3, "The scratchpad pointer, six bits, in octal as upper.lower (3.5 is r29)" },
+    { "X", OSI_REG_X, 2, "The X index register" },
+    { "Y", OSI_REG_Y, 2, "The Y index register" },
+    { "S", OSI_REG_S, 2, "The stack pointer (page 1)" },
+    { "P", OSI_REG_P, 2, "The status register, NV-BDIZC" },
+    { "PC", OSI_REG_PC, 4, "The instruction about to run" },
 };
 
-/* W's bits, as the checkboxes beside it show them. */
-const struct { const char *name, *tip; int reg; } kFlags[5] = {
-    { "S", "Sign: set when the result was positive (bit 7 clear)", OSI_REG_SIGN },
-    { "C", "Carry", OSI_REG_CARRY },
-    { "Z", "Zero", OSI_REG_ZERO },
-    { "O", "Overflow", OSI_REG_OVERFLOW },
-    { "ICB", "The interrupt control bit (the Channel F never interrupts)", OSI_REG_ICB },
+/* P's bits, as the checkboxes beside it show them (NV-BDIZC). */
+const struct { const char *name, *tip; int reg; } kFlags[7] = {
+    { "N", "Negative", OSI_REG_N },
+    { "V", "Overflow", OSI_REG_V },
+    { "B", "Break (only ever set on the stack)", OSI_REG_B },
+    { "D", "Decimal mode", OSI_REG_D },
+    { "I", "Interrupt disable", OSI_REG_I },
+    { "Z", "Zero", OSI_REG_Z },
+    { "C", "Carry", OSI_REG_C },
 };
 
 /* The breakpoint kinds the Breakpoints tab offers, in the order of its chooser:
- * the engine's type, the space its range is in and a hint for the fields. */
+ * the engine's type, the space its range is in and a hint for the fields. All
+ * are over CPU addresses. */
 const struct { const char *label; int type, space; const char *hint, *endHint; } kBpTypes[] = {
-    { "Execute", OSIDEBUG_BP_EXEC, OSI_SPACE_PROG, "address, range or label ($0802)", "end (optional)" },
-    { "Read", OSIDEBUG_BP_READ, OSI_SPACE_PROG, "address, range or label ($8000)", "end (optional)" },
-    { "Write", OSIDEBUG_BP_WRITE, OSI_SPACE_PROG, "address, range or label ($8000)", "end (optional)" },
-    { "Access", OSIDEBUG_BP_ACCESS, OSI_SPACE_PROG, "address, range or label ($8000)", "end (optional)" },
-    { "Port IN", OSIDEBUG_BP_IN, OSI_SPACE_IO, "port ($01)", "end port (optional)" },
-    { "Port OUT", OSIDEBUG_BP_OUT, OSI_SPACE_IO, "port ($05)", "end port (optional)" },
-    { "VRAM write", OSIDEBUG_BP_VRAM, OSI_SPACE_VRAM, "cell: row,col (12,40)", "opposite corner (optional)" },
-    { "Scratchpad write", OSIDEBUG_BP_SCRATCH, OSI_SPACE_SCRATCH, "register (r9, j, 9)", "last register (optional)" },
+    { "Exec", OSIDEBUG_BP_EXEC, OSI_SPACE_CPU, "address, range or label ($FF00)", "end (optional)" },
+    { "Read", OSIDEBUG_BP_READ, OSI_SPACE_CPU, "address, range or label ($DF00)", "end (optional)" },
+    { "Write", OSIDEBUG_BP_WRITE, OSI_SPACE_CPU, "address, range or label ($D085)", "end (optional)" },
+    { "Access", OSIDEBUG_BP_ACCESS, OSI_SPACE_CPU, "address, range or label ($C200)", "end (optional)" },
 };
 const int kBpTypeCount = (int)(sizeof kBpTypes / sizeof kBpTypes[0]);
 
 const QString kGray = QStringLiteral("color: gray;");
 
-/* The PC's line and a marked memory row: the Videocarts' yellow. It is
- * pale, so every fill of it carries dark ink. */
+/* The PC's line and a marked memory row: the case's putty. It is pale, so
+ * every fill of it carries dark ink. */
 QColor accentColor()
 {
     return osiAccentColor();
@@ -305,15 +298,15 @@ QTextEdit::ExtraSelection spanSelection(QPlainTextEdit *v, int line, int from, i
 /* OSI_DEBUGGER_TAB: a page number, or a tab's name or label (any case), or
  * the start of one, or of a word of a label ("i/o" ...). The names of the
  * tabs the older windows had still reach their successors: prompt is the
- * Console, cpu / ram / scratchpad the Memory, io / ports / mailbox the Cart &
- * I/O tab, packets the FujiNet one. */
+ * Console, cpu / ram the Memory, io / keys / floppy the Card & I/O tab,
+ * packets the FujiNet one. */
 int tabFromEnv(const char *var = "OSI_DEBUGGER_TAB")
 {
     const QString tab = qEnvironmentVariable(var).trimmed();
     if (tab.isEmpty()) return -1;
     static const struct { const char *name; int tab; } aliases[] = {
-        { "io", TAB_CART },      { "prompt", TAB_CONSOLE }, { "cpu", TAB_MEMORY },     { "ram", TAB_MEMORY },
-        { "scratchpad", TAB_MEMORY }, { "ports", TAB_CART }, { "mailbox", TAB_CART }, { "packets", TAB_FUJINET },
+        { "io", TAB_CARD },      { "prompt", TAB_CONSOLE }, { "cpu", TAB_MEMORY },     { "ram", TAB_MEMORY },
+        { "keys", TAB_CARD },    { "floppy", TAB_CARD },    { "cart", TAB_CARD },      { "packets", TAB_FUJINET },
         { "vram", TAB_VIDEO },
     };
     for (const auto &alias : aliases)
@@ -376,7 +369,7 @@ DebuggerWindow::DebuggerWindow(osisession *session, QWidget *parent)
     : QMainWindow(parent, Qt::Window), m_session(session), m_dbg(osidebug_get(session))
 {
     setObjectName(QStringLiteral("debugger"));
-    setWindowTitle(QStringLiteral("Channel F Debugger"));
+    setWindowTitle(QStringLiteral("FujiNet Go OSI Debugger"));
     resize(1400, 820);
 
     auto *central = new QWidget;
@@ -389,7 +382,7 @@ DebuggerWindow::DebuggerWindow(osisession *session, QWidget *parent)
     m_pages[TAB_MEMORY] = buildMemory();
     m_pages[TAB_BREAKS] = buildBreaks();
     m_pages[TAB_WATCHES] = buildWatches();
-    m_pages[TAB_CART] = m_cartIo = new CartIoTab(m_dbg);
+    m_pages[TAB_CARD] = m_cardIo = new CardIoTab(m_dbg);
     m_pages[TAB_TRACE] = buildHist(0);
     m_pages[TAB_HISTORY] = buildHist(1);
     m_pages[TAB_VIDEO] = buildVideo();
@@ -404,12 +397,6 @@ DebuggerWindow::DebuggerWindow(osisession *session, QWidget *parent)
     }
     const int tab = tabFromEnv();
     if (tab >= 0) m_tabs->setCurrentIndex(tab);
-    {
-        /* the older "cpu", "ram" and "scratchpad" names open the scratchpad */
-        const QString want = qEnvironmentVariable("OSI_DEBUGGER_TAB").trimmed().toLower();
-        if (want == QLatin1String("cpu") || want == QLatin1String("ram") || want == QLatin1String("scratchpad"))
-            setMemSpace(OSI_SPACE_SCRATCH);
-    }
     /* Help's contexts, one per tab */
     auto setHelpContext = [this](int page) {
         if (page >= 0 && page < TAB_COUNT)
@@ -431,23 +418,23 @@ DebuggerWindow::DebuggerWindow(osisession *session, QWidget *parent)
     statusBar();
 
     /* for captures and tests: OSI_WATCH adds watches (a comma list; one may
-     * begin "s:", "v:", "c:" or "io:" for the SCRATCH, VRAM, CART or IO space),
+     * begin "v:", "c:" or "k:" for the VRAM, COLOR or CARD space),
      * OSI_WATCH_BREAK a watch with a break-on-change over it, OSI_MEM_GOTO
-     * shows a range in Memory (in the space OSI_MEM_SPACE names, PROG
+     * shows a range in Memory (in the space OSI_MEM_SPACE names, CPU
      * otherwise), OSI_HISTORY records the trace and OSI_POPOUT peels a tab off */
     {
         const QByteArray mg = qgetenv("OSI_MEM_GOTO");
         const QString wb = qEnvironmentVariable("OSI_WATCH_BREAK").trimmed();
         auto watchSpace = [](QString &text) {
             static const struct { const char *prefix; int space; } prefixes[] = {
-                { "s:", OSI_SPACE_SCRATCH }, { "v:", OSI_SPACE_VRAM }, { "c:", OSI_SPACE_CART }, { "io:", OSI_SPACE_IO },
+                { "v:", OSI_SPACE_VRAM }, { "c:", OSI_SPACE_COLOR }, { "k:", OSI_SPACE_CARD },
             };
             for (const auto &entry : prefixes)
                 if (text.startsWith(QLatin1String(entry.prefix), Qt::CaseInsensitive)) {
                     text = text.mid((int)strlen(entry.prefix)).trimmed();
                     return entry.space;
                 }
-            return (int)OSI_SPACE_PROG;
+            return (int)OSI_SPACE_CPU;
         };
         for (QString text : qEnvironmentVariable("OSI_WATCH").split(QLatin1Char(','), Qt::SkipEmptyParts)) {
             text = text.trimmed();
@@ -466,10 +453,10 @@ DebuggerWindow::DebuggerWindow(osisession *session, QWidget *parent)
             int space = spaceName.toInt(&isNum);
             if (!isNum) {
                 space = -1;
-                for (int i = 0; i <= OSI_SPACE_IO; ++i)
+                for (int i = 0; i <= OSI_SPACE_CARD; ++i)
                     if (spaceName.compare(QLatin1String(osimem_space_name(i)), Qt::CaseInsensitive) == 0) space = i;
             }
-            if (space >= 0 && space <= OSI_SPACE_IO) setMemSpace(space);
+            if (space >= 0 && space <= OSI_SPACE_CARD) setMemSpace(space);
         }
         uint32_t lo, hi;
         if (!mg.isEmpty() && osisym_parse_range(m_dbg, memSpace(), mg.constData(), &lo, &hi))
@@ -525,9 +512,9 @@ QWidget *DebuggerWindow::buildToolbar()
         QStringLiteral("QPushButton:checked { background:%1; color:%2; }").arg(accentColor().name(), accentInk().name()));
     auto *step = add(QStringLiteral("Step (F7)"), QStringLiteral("One instruction"),
                      [this] { stepAnd([this] { osidebug_step(m_dbg); }); });
-    add(QStringLiteral("Step Over (F8)"), QStringLiteral("Over a call (PI, PK, the BIOS's PUSHK): on to the instruction after it"),
+    add(QStringLiteral("Step Over (F8)"), QStringLiteral("Over a JSR: on to the instruction after it"),
         [this] { stepAnd([this] { osidebug_step_over(m_dbg); }); });
-    add(QStringLiteral("Step Out (Shift+F8)"), QStringLiteral("On to the routine's return (POP, PK, or the BIOS's POPK)"),
+    add(QStringLiteral("Step Out (Shift+F8)"), QStringLiteral("On to the routine's return (RTS or RTI)"),
         [this] { stepAnd([this] { osidebug_step_out(m_dbg); }); });
     add(QStringLiteral("Run to Cursor"), QStringLiteral("On to the line selected in the Disassembly"),
         [this] { runToCursor(); });
@@ -565,10 +552,9 @@ QWidget *DebuggerWindow::buildToolbar()
 
     auto *sym = new QPushButton(QStringLiteral("Load Symbols…"));
     sym->setFocusPolicy(Qt::NoFocus);
-    sym->setToolTip(QStringLiteral("Labels from an AS .map or .lst, or an \"AAAA name\" list"));
+    sym->setToolTip(QStringLiteral("Labels from an ld65 -Ln .lbl or .map, or an \"AAAA name\" list"));
     auto *symMenu = new QMenu(sym);
-    symMenu->addAction(QStringLiteral("Symbol File…"), this, [this] { loadSymbols(true); });
-    symMenu->addAction(QStringLiteral("Next to the Cartridge"), this, [this] { loadSymbols(false); });
+    symMenu->addAction(QStringLiteral("Symbol File…"), this, [this] { loadSymbols(); });
     sym->setMenu(symMenu);
     second->addWidget(sym);
     auto *clearSym = new QPushButton(QStringLiteral("Clear Symbols"));
@@ -581,14 +567,15 @@ QWidget *DebuggerWindow::buildToolbar()
     saveBtn->setFocusPolicy(Qt::NoFocus);
     auto *menu = new QMenu(saveBtn);
     static const struct { const char *kind, *title, *file; } saves[] = {
-        { "dis", "Disassembly (the cartridge, as mapped)", "disassembly.asm" },
-        { "mailbox", "Mailbox ($F800-$FFFF)", "mailbox.bin" },
-        { "vram", "Video RAM (8192 bytes)", "vram.bin" },
-        { "scratch", "Scratchpad (64 bytes)", "scratch.bin" },
-        { "cart", "Cartridge image", "cartridge.bin" },
+        { "dis", "Disassembly ($0000-$FFFF)", "disassembly.asm" },
+        { "mem", "Memory (the CPU's 64K)", "memory.bin" },
+        { "vram", "Screen memory (1K)", "vram.bin" },
+        { "color", "Colour memory (1K)", "color.bin" },
+        { "card", "The card's RAM (24K)", "card.bin" },
         { "screen", "Screen (PPM)", "screen.ppm" },
-        { "vramshot", "Whole video RAM (PPM)", "vram.ppm" },
-        { "regs", "CPU, ports and I/O state", "registers.txt" } };
+        { "raster", "Whole raster (PPM)", "raster.ppm" },
+        { "text", "Screen text", "screen.txt" },
+        { "regs", "CPU, video, I/O and card state", "registers.txt" } };
     for (const auto &entry : saves) {
         const char *kind = entry.kind;
         const QString title = QString::fromUtf8(entry.title), file = QString::fromUtf8(entry.file);
@@ -615,12 +602,12 @@ QWidget *DebuggerWindow::buildConsole()
     m_conOut = monoView();
     m_conOut->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     m_conOut->setMaximumBlockCount(CONSOLE_LINES);
-    m_conOut->setPlainText(QStringLiteral("Debugger console. Type 'help' for every command. Numbers: $0900 or 0x900 "
+    m_conOut->setPlainText(QStringLiteral("Debugger console. Type 'help' for every command. Numbers: $D000 or 0xD000 "
                                           "for hex, o17 for octal, bare digits are decimal.\n"));
     m_conIn = new QLineEdit;
     setMono(m_conIn);
-    m_conIn->setPlaceholderText(QStringLiteral("command (help, step, break, bpw, bpa, bpin, bpv, print, mem, poke, "
-                                               "runto, disasm, watch, find, scratch, kstack, video ...) — Tab completes, Up/Down recall"));
+    m_conIn->setPlaceholderText(QStringLiteral("command (help, step, break, bpr, bpw, bpa, print, mem, poke, runto, "
+                                               "disasm, watch, find, keys, sound, tape, card, floppy, pipe, video ...) — Tab completes, Up/Down recall"));
     m_conIn->installEventFilter(this);
     connect(m_conIn, &QLineEdit::returnPressed, this, [this] { runConsole(); });
     v->addWidget(m_conOut, 1);
@@ -628,10 +615,10 @@ QWidget *DebuggerWindow::buildConsole()
     return w;
 }
 
-/* The registers, under the tabs and so on every one of them: the program
- * and data counters, A, W with its flags, the ISAR in octal and the K stack's
- * depth (Enter sets one, only while stopped), then the data bus and the beam.
- * J, H, K and Q are the scratchpad grid's, in the Memory tab. */
+/* The registers, under the tabs and so on every one of them: A X Y S P and
+ * PC (Enter sets one, only while stopped), P's bits as checkboxes (NV-BDIZC),
+ * the stack's top, then the cycles, the frame, the beam line, and a JAM or a
+ * held BREAK. */
 QWidget *DebuggerWindow::buildRegs()
 {
     auto *w = new QWidget;
@@ -655,8 +642,8 @@ QWidget *DebuggerWindow::buildRegs()
     };
     for (const auto &entry : kRegs) {
         addReg(entry.id, QString::fromUtf8(entry.name), entry.digits, QString::fromUtf8(entry.tip));
-        if (entry.id == OSI_REG_W) {
-            for (int i = 0; i < 5; ++i) {
+        if (entry.id == OSI_REG_P) {
+            for (int i = 0; i < 7; ++i) {
                 m_flag[i] = new QCheckBox(QString::fromUtf8(kFlags[i].name));
                 m_flag[i]->setToolTip(QString::fromUtf8(kFlags[i].tip) + QStringLiteral(" (a click sets it, only while stopped)"));
                 m_flag[i]->setFocusPolicy(Qt::NoFocus);
@@ -676,26 +663,14 @@ QWidget *DebuggerWindow::buildRegs()
             }
         }
     }
-    auto *kLabel = new QLabel(QStringLiteral("K depth"));
-    kLabel->setStyleSheet(kGray);
-    regs->addWidget(kLabel);
-    m_kdepth = new QLineEdit;
-    setMono(m_kdepth);
-    m_kdepth->setMaxLength(4);
-    setDigits(m_kdepth, 2);
-    m_kdepth->setToolTip(QStringLiteral("How many returns the BIOS's K stack holds: (r59 - 40) / 2, \"-\" when r59 is "
-                                        "not a K-stack pointer. Enter sets r59 (only while stopped)"));
-    connect(m_kdepth, &QLineEdit::returnPressed, this, [this] { setKDepth(); });
-    regs->addWidget(m_kdepth);
     regs->addStretch(1);
     v->addLayout(regs);
 
-    /* the data bus and the beam: shown, not set */
+    /* the stack's top and the beam: shown, not set */
     auto *flags = new QHBoxLayout;
     m_opcode = new QLabel;
     setMono(m_opcode);
-    m_opcode->setToolTip(QStringLiteral("The data bus: the opcode the CPU has just fetched. J, H, K and Q are the "
-                                        "scratchpad grid's (Memory, SCRATCH)"));
+    m_opcode->setToolTip(QStringLiteral("What an RTS would pull first: the bytes above S on page 1"));
     flags->addWidget(m_opcode);
     flags->addSpacing(16);
     m_beam = new QLabel;
@@ -706,8 +681,7 @@ QWidget *DebuggerWindow::buildRegs()
     return w;
 }
 
-/* The dump of the space chosen (with the scratchpad grid beside it for
- * SCRATCH), Go to (a label, address, expression or range, which it marks), the
+/* The dump of the space chosen, Go to (a label, address, expression or range, which it marks), the
  * write control, and the search bar. */
 QWidget *DebuggerWindow::buildMemory()
 {
@@ -718,14 +692,13 @@ QWidget *DebuggerWindow::buildMemory()
     m_memTitle = titleLabel(QStringLiteral("Memory"));
     head->addWidget(m_memTitle);
     m_memSpace = new QComboBox;
-    m_memSpace->addItem(QStringLiteral("PROG: the CPU's view, $0000-$FFFF"), (int)OSI_SPACE_PROG);
-    m_memSpace->addItem(QStringLiteral("SCRATCH: r0-r63"), (int)OSI_SPACE_SCRATCH);
-    m_memSpace->addItem(QStringLiteral("VRAM: row × 128 + column"), (int)OSI_SPACE_VRAM);
-    m_memSpace->addItem(QStringLiteral("CART: the cartridge's own memory"), (int)OSI_SPACE_CART);
-    m_memSpace->addItem(QStringLiteral("IO: the ports as read now"), (int)OSI_SPACE_IO);
+    m_memSpace->addItem(QStringLiteral("CPU: the CPU's view, $0000-$FFFF"), (int)OSI_SPACE_CPU);
+    m_memSpace->addItem(QStringLiteral("VRAM: the screen memory, $D000"), (int)OSI_SPACE_VRAM);
+    m_memSpace->addItem(QStringLiteral("COLOR: the 630's colour memory, $D400"), (int)OSI_SPACE_COLOR);
+    m_memSpace->addItem(QStringLiteral("CARD: the card's 24K RAM, $2000"), (int)OSI_SPACE_CARD);
     m_memSpace->setToolTip(QStringLiteral("Reads have no side effects. An edit goes in as the CPU's write would: "
-                                          "the BIOS and ROM are not writable. Go to, Search, Poke and the marks "
-                                          "work in the space chosen (p[] s[] v[] c[] io[] in an expression)"));
+                                          "ROM and the I/O registers are not writable. Go to, Search, Poke and the "
+                                          "marks work in the space chosen (cpu[] vram[] color[] card[] in an expression)"));
     head->addWidget(m_memSpace);
     head->addStretch(1);
     v->addLayout(head);
@@ -733,29 +706,11 @@ QWidget *DebuggerWindow::buildMemory()
     auto *body = new QHBoxLayout;
     m_mem = monoView();
     body->addWidget(m_mem, 1);
-    m_scratch = new ScratchPanel(m_dbg);
-    m_scratch->canEdit = [this] {
-        if (osidebug_is_stopped(m_dbg)) return true;
-        message(QStringLiteral("Stop the machine to edit a register"));
-        return false;
-    };
-    m_scratch->onEdit = [this](int n, unsigned val) {
-        osidebug_cpu_set(m_dbg, OSI_REG_R0 + n, (int)val);
-        resync();
-    };
-    m_scratchScroll = new QScrollArea;
-    m_scratchScroll->setWidget(m_scratch);
-    m_scratchScroll->setWidgetResizable(true);
-    m_scratchScroll->setFrameShape(QFrame::NoFrame);
-    m_scratchScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_scratchScroll->setFixedWidth(m_scratch->sizeHint().width() + m_scratchScroll->verticalScrollBar()->sizeHint().width() + 4);
-    m_scratchScroll->hide();
-    body->addWidget(m_scratchScroll);
     v->addLayout(body, 1);
 
     auto *nav = new QHBoxLayout;
     nav->addWidget(new QLabel(QStringLiteral("Go to")));
-    m_memGoto = smallEntry(QStringLiteral("$0802, label or lo-hi"), 20);
+    m_memGoto = smallEntry(QStringLiteral("$D000, label or lo-hi"), 20);
     connect(m_memGoto, &QLineEdit::returnPressed, this, [this] { memGoto(); });
     nav->addWidget(m_memGoto);
     nav->addSpacing(12);
@@ -767,14 +722,13 @@ QWidget *DebuggerWindow::buildMemory()
     nav->addWidget(m_memAddr);
     nav->addWidget(new QLabel(QStringLiteral("value")));
     nav->addWidget(m_memVal);
-    nav->addWidget(hintLabel(QStringLiteral("Cartridge RAM takes it; the BIOS and ROM do not")), 1);
+    nav->addWidget(hintLabel(QStringLiteral("RAM, the screen and the card take it; ROM and I/O do not")), 1);
     v->addLayout(nav);
     v->addWidget(buildSearchBar());
 
     connect(m_memSpace, &QComboBox::currentIndexChanged, this, [this](int) {
         if (m_hl && m_hlSpace != memSpace()) m_hl = false;
         m_memShown = -1;
-        m_scratchScroll->setVisible(memSpace() == OSI_SPACE_SCRATCH);
         m_srchNote->clear();
         refreshMem();
         m_mem->verticalScrollBar()->setValue(0);
@@ -822,10 +776,9 @@ QWidget *DebuggerWindow::buildDisasm()
     connect(m_jump, &QLineEdit::returnPressed, this, [this] { jumpTo(); });
     auto *sym = new QPushButton(QStringLiteral("Symbols…"));
     sym->setFocusPolicy(Qt::NoFocus);
-    sym->setToolTip(QStringLiteral("Load labels from an AS .map or listing, or a list of addresses and names"));
+    sym->setToolTip(QStringLiteral("Load labels from an ld65 -Ln .lbl or .map, or a list of addresses and names"));
     auto *symMenu = new QMenu(sym);
-    symMenu->addAction(QStringLiteral("Symbol File…"), this, [this] { loadSymbols(true); });
-    symMenu->addAction(QStringLiteral("Beside the Cartridge"), this, [this] { loadSymbols(false); });
+    symMenu->addAction(QStringLiteral("Symbol File…"), this, [this] { loadSymbols(); });
     symMenu->addAction(QStringLiteral("Clear Symbols"), this, [this] { clearSymbols(); });
     sym->setMenu(symMenu);
     row->addWidget(m_followPc);
@@ -863,12 +816,11 @@ QWidget *DebuggerWindow::buildBreaks()
     m_bpStop->setWordWrap(true);
     v->addWidget(m_bpStop);
 
-    v->addWidget(hintLabel(QStringLiteral("Execute stops before the instruction runs; the others after the "
-                                          "access. Port breakpoints take a port (0, 1, 4, 5, or a cartridge's); VRAM "
-                                          "writes a cell (row,col) or two corners; a scratchpad write a register (r9, "
-                                          "j), and stops on a change. A condition may use old and the "
-                                          "registers. Breakpoints are kept while the debugger is closed, but only "
-                                          "act while it is open.")));
+    v->addWidget(hintLabel(QStringLiteral("Exec stops before the instruction runs; Read, Write and Access after "
+                                          "the access, over CPU addresses (the screen is $D000, the keyboard $DF00, "
+                                          "the card's pipe $C200). A condition may use value, addr, old and the "
+                                          "registers (value != old). Breakpoints are kept while the debugger is "
+                                          "closed, but only act while it is open.")));
 
     m_bpTable = new QTableWidget(0, 4);
     m_bpTable->setHorizontalHeaderLabels({ QStringLiteral("On"), QStringLiteral("Breakpoint"), QStringLiteral("Hits"),
@@ -899,7 +851,7 @@ QWidget *DebuggerWindow::buildBreaks()
         m_bpEnd->setPlaceholderText(QString::fromUtf8(kBpTypes[bpKindAt(row)].endHint));
     });
     m_bpCond = new QLineEdit;
-    m_bpCond->setPlaceholderText(QStringLiteral("condition (optional, e.g. a == 5 && value != old)"));
+    m_bpCond->setPlaceholderText(QStringLiteral("condition (optional, e.g. value != old)"));
     auto *add = new QPushButton(QStringLiteral("Add"));
     auto *clear = new QPushButton(QStringLiteral("Clear Breakpoints"));
     auto *clearHits = new QPushButton(QStringLiteral("Clear Hits"));
@@ -937,7 +889,7 @@ QWidget *DebuggerWindow::buildWatches()
     auto *row = new QHBoxLayout;
     row->addWidget(new QLabel(QStringLiteral("Watch")));
     m_wtSpace = new QComboBox;
-    for (int space = 0; space <= OSI_SPACE_IO; ++space)
+    for (int space = 0; space <= OSI_SPACE_CARD; ++space)
         m_wtSpace->addItem(QString::fromUtf8(osimem_space_name(space)), space);
     m_wtSpace->setToolTip(QStringLiteral("The space the watch reads"));
     row->addWidget(m_wtSpace);
@@ -964,8 +916,7 @@ QWidget *DebuggerWindow::buildWatches()
     v->addWidget(m_wtTable, 1);
     v->addWidget(hintLabel(QStringLiteral("The values are read at a stop and show - while the machine runs. A watch "
                                           "is kept as text, so a label that loads later starts resolving. "
-                                          "Break on change stops after a write that alters the value (PROG, "
-                                          "VRAM, SCRATCH and IO watches).")));
+                                          "Break on change stops after a write that alters the value.")));
     return w;
 }
 
@@ -1039,7 +990,8 @@ QWidget *DebuggerWindow::buildSymbols()
     v->addLayout(row);
 
     m_symTable = new QTableWidget(0, 3);
-    m_symTable->setHorizontalHeaderLabels({ QStringLiteral("Address"), QStringLiteral("Name"), QStringLiteral("Bank") });
+    m_symTable->setHorizontalHeaderLabels({ QStringLiteral("Address"), QStringLiteral("Name"), QString() });
+    m_symTable->setColumnHidden(2, true);
     m_symTable->verticalHeader()->setVisible(false);
     m_symTable->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
     m_symTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
@@ -1085,7 +1037,7 @@ QWidget *DebuggerWindow::buildFujinet()
 
     auto *right = new QWidget;
     auto *rv = new QVBoxLayout(right);
-    rv->addWidget(titleLabel(QStringLiteral("The cartridge's mailbox")));
+    rv->addWidget(titleLabel(QStringLiteral("The card: link, pipe and floppy")));
     m_fujiState = monoView();
     rv->addWidget(m_fujiState, 1);
     right->setMinimumWidth(320);
@@ -1132,28 +1084,27 @@ void DebuggerWindow::setEntry(QLineEdit *e, const QString &text)
 
 void DebuggerWindow::refreshCpu()
 {
-    osidebug_cpu c;
+    osidebug_cpu c = {};
     osidebug_cpu_get(m_dbg, &c);
-    setEntry(m_reg[OSI_REG_PC], hx((unsigned)c.pc & 0xFFFF, 4));
-    setEntry(m_reg[OSI_REG_PC0], hx(c.pc0, 4));
-    setEntry(m_reg[OSI_REG_PC1], hx(c.pc1, 4));
-    setEntry(m_reg[OSI_REG_DC0], hx(c.dc0, 4));
-    setEntry(m_reg[OSI_REG_DC1], hx(c.dc1, 4));
     setEntry(m_reg[OSI_REG_A], hx(c.a, 2));
-    setEntry(m_reg[OSI_REG_W], hx(c.w, 2));
-    setEntry(m_reg[OSI_REG_ISAR], QStringLiteral("%1.%2").arg((c.isar >> 3) & 7).arg(c.isar & 7));
-    setEntry(m_kdepth, c.k_depth < 0 ? QStringLiteral("-") : QString::number(c.k_depth));
-    const int flags[5] = { c.sign, c.carry, c.zero, c.overflow, c.icb };
-    for (int i = 0; i < 5; ++i)
+    setEntry(m_reg[OSI_REG_X], hx(c.x, 2));
+    setEntry(m_reg[OSI_REG_Y], hx(c.y, 2));
+    setEntry(m_reg[OSI_REG_S], hx(c.s, 2));
+    setEntry(m_reg[OSI_REG_P], hx(c.p, 2));
+    setEntry(m_reg[OSI_REG_PC], hx((unsigned)c.pc & 0xFFFF, 4));
+    const int flags[7] = { c.n, c.v, c.b, c.d, c.i, c.z, c.c };
+    for (int i = 0; i < 7; ++i)
         if (m_flag[i]->isChecked() != (flags[i] != 0)) m_flag[i]->setChecked(flags[i] != 0);
-    m_opcode->setText(QStringLiteral("DBUS $%1").arg(hx(c.dbus, 2)));
-    const char *bios = c.bios == OSI_ROM_SL31253 ? "sl31253" : c.bios == OSI_ROM_SL90025 ? "sl90025" : "stand-in BIOS";
-    m_beam->setText(QStringLiteral("frame %1  line %2 cycle %3  %4 clocks  %5 instructions  %6%7")
-                        .arg(c.frame).arg(c.vpos, 3).arg(c.hpos, 3).arg((qulonglong)c.cycles)
-                        .arg((qulonglong)c.instructions).arg(QString::fromUtf8(bios),
-                             c.illegal_count ? QStringLiteral("  %1 illegal, last at $%2").arg(c.illegal_count)
-                                                   .arg(hx((unsigned)c.illegal_pc & 0xFFFF, 4))
-                                             : QString()));
+    QString stack = QStringLiteral("STACK");
+    for (int i = 0; i < c.stack_n && i < (int)sizeof c.stack; ++i) stack += QStringLiteral(" ") + hx(c.stack[i], 2);
+    if (c.stack_n == 0) stack += QStringLiteral(" empty");
+    m_opcode->setText(stack);
+    QString state;
+    if (c.jammed) state = QStringLiteral("  JAMMED (BREAK frees it)");
+    else if (c.in_reset) state = QStringLiteral("  in reset (BREAK held)");
+    m_beam->setText(QStringLiteral("%1 cycles  frame %2  line %3 cycle %4  %5 instructions  %6 MHz%7")
+                        .arg((qulonglong)c.cycles).arg(c.frame).arg(c.vpos, 3).arg(c.hpos, 3)
+                        .arg((qulonglong)c.instructions).arg(c.cpu_hz / 1.0e6, 0, 'f', 3).arg(state));
 }
 
 void DebuggerWindow::refreshMem()
@@ -1165,11 +1116,6 @@ void DebuggerWindow::refreshMem()
     int size = osidebug_space_size(m_dbg, space);
     if (size > MEM_MAX) size = MEM_MAX;
     m_memTitle->setText(QStringLiteral("Memory: %1").arg(QString::fromUtf8(osimem_space_name(space))));
-    if (space == OSI_SPACE_SCRATCH) {
-        osidebug_cpu c;
-        osidebug_cpu_get(m_dbg, &c);
-        m_scratch->refresh(c);
-    }
     if (size <= 0) {
         setText(m_mem, QStringLiteral("(this space is not available: the debugger is not attached)"));
         m_mem->setExtraSelections({});
@@ -1177,9 +1123,12 @@ void DebuggerWindow::refreshMem()
     }
     memset(mem, 0, sizeof mem);
     osidebug_read(m_dbg, space, 0, mem, size);
-    const int regions = space == OSI_SPACE_PROG ? osidebug_memory_map(m_dbg, map, REGION_MAX) : 0;
+    const int regions = space == OSI_SPACE_CPU ? osidebug_memory_map(m_dbg, map, REGION_MAX) : 0;
+    osidebug_video vid = {};
+    osidebug_video_get(m_dbg, &vid);
+    const int gridCols = vid.cols > 0 ? vid.cols : 32;
     const int rows = (size + 15) / 16;
-    const int digits = size > 0x10000 ? 5 : 4;
+    const int digits = 4;
 
     int len = snprintf(text, sizeof text, "%*s", digits + 3, "");
     for (int col = 0; col < 16; ++col) len += snprintf(text + len, sizeof text - (size_t)len, "%X  ", col);
@@ -1190,14 +1139,13 @@ void DebuggerWindow::refreshMem()
         text[len++] = ' ';
         for (int col = 0; col < 16; ++col) text[len++] = bytes[col] >= 0x20 && bytes[col] < 0x7F ? (char)bytes[col] : '.';
         char name[64] = "";
-        if (space == OSI_SPACE_PROG)
+        if (space == OSI_SPACE_CPU)
             osimem_region_name(map, regions, (uint16_t)(row * 16), name, sizeof name);
-        else if (space == OSI_SPACE_VRAM)
-            snprintf(name, sizeof name, "row %d cols %d-%d", row / 8, (row % 8) * 16, (row % 8) * 16 + 15);
-        else if (space == OSI_SPACE_SCRATCH)
-            snprintf(name, sizeof name, "r%d-r%d", row * 16, row * 16 + 15);
-        else if (space == OSI_SPACE_IO)
-            snprintf(name, sizeof name, "ports $%02X-$%02X", row * 16, row * 16 + 15);
+        else if (space == OSI_SPACE_VRAM || space == OSI_SPACE_COLOR)
+            snprintf(name, sizeof name, "row %d col %d-%d", row * 16 / gridCols, row * 16 % gridCols,
+                     row * 16 % gridCols + 15);
+        else if (space == OSI_SPACE_CARD)
+            snprintf(name, sizeof name, "$%04X", 0x2000 + row * 16);
         len += snprintf(text + len, sizeof text - (size_t)len, "  %s", name);
     }
     setText(m_mem, QString::fromLatin1(text, len));
@@ -1233,7 +1181,7 @@ void DebuggerWindow::scrollMemory(uint32_t addr)
  * scrolls nothing itself). */
 int DebuggerWindow::memSpace() const
 {
-    return m_memSpace ? m_memSpace->currentData().toInt() : (int)OSI_SPACE_PROG;
+    return m_memSpace ? m_memSpace->currentData().toInt() : (int)OSI_SPACE_CPU;
 }
 
 void DebuggerWindow::setMemSpace(int space)
@@ -1256,7 +1204,7 @@ void DebuggerWindow::refreshDisasm()
     static osidebug_line lines[DISASM_WINDOW];
     const int rows = visibleRows();
     if (m_followPc->isChecked()) {
-        osidebug_cpu c;
+        osidebug_cpu c = {};
         osidebug_cpu_get(m_dbg, &c);
         /* the PC a third of the way down */
         m_disasmTop = (uint16_t)osidebug_row_address(m_dbg, (uint16_t)c.pc, -(rows / 3));
@@ -1416,9 +1364,9 @@ void DebuggerWindow::refreshBps()
     m_bpEmpty->setVisible(n == 0);
 }
 
-void DebuggerWindow::refreshCart()
+void DebuggerWindow::refreshCard()
 {
-    m_cartIo->refresh();
+    m_cardIo->refresh();
 }
 
 void DebuggerWindow::refreshSound()
@@ -1485,17 +1433,18 @@ void DebuggerWindow::watchBreak(int index)
         message(QStringLiteral("That watch does not resolve yet"));
         return;
     }
-    int type = OSIDEBUG_BP_WRITE;
+    /* a write breakpoint over the CPU address of the watched bytes */
+    uint32_t base = 0;
     switch (osiwatch_space(index)) {
-    case OSI_SPACE_PROG: break;
-    case OSI_SPACE_VRAM: type = OSIDEBUG_BP_VRAM; break;
-    case OSI_SPACE_SCRATCH: type = OSIDEBUG_BP_SCRATCH; break;
-    case OSI_SPACE_IO: type = OSIDEBUG_BP_OUT; break;
+    case OSI_SPACE_CPU: break;
+    case OSI_SPACE_VRAM: base = 0xD000; break;
+    case OSI_SPACE_COLOR: base = 0xD400; break;
+    case OSI_SPACE_CARD: base = 0x2000; break;
     default:
-        message(QStringLiteral("A cartridge-space watch cannot break on change"));
+        message(QStringLiteral("That space cannot break on change"));
         return;
     }
-    if (osidebug_breakpoint_add(m_dbg, type, osiwatch_space(index), (uint16_t)lo, (uint16_t)hi, "value != old") < 0)
+    if (osidebug_breakpoint_add(m_dbg, OSIDEBUG_BP_WRITE, (uint16_t)(base + lo), (uint16_t)(base + hi), "value != old") < 0)
         message(QStringLiteral("The breakpoint could not be added"));
     else
         message(QStringLiteral("Breaking when it changes"));
@@ -1582,7 +1531,7 @@ void DebuggerWindow::refreshHist(int idx, bool force)
     switch (m_hFilter[idx]->currentIndex()) {
     case 1: filter = OSIDEBUG_TRACE_BRANCHES; break;
     case 2:
-        if (osisym_parse_range(m_dbg, OSI_SPACE_PROG, m_hRange[idx]->text().toUtf8().constData(), &lo, &hi))
+        if (osisym_parse_range(m_dbg, OSI_SPACE_CPU, m_hRange[idx]->text().toUtf8().constData(), &lo, &hi))
             filter = OSIDEBUG_TRACE_RANGE;
         break;
     default: break;
@@ -1613,14 +1562,14 @@ void DebuggerWindow::refreshFujinet(bool force)
     static char state[4096];
     const int n = osidebug_fujinet_trace(m_dbg, p, TRACE_MAX);
     char status[128];
-    osisession_cart_status(m_session, status, sizeof status);
+    osisession_card_status(m_session, status, sizeof status);
     if (osisession_fujinet_external(m_session))
-        m_fujiNote->setText(QStringLiteral("External FujiNet at %1. Cartridge: %2.")
+        m_fujiNote->setText(QStringLiteral("External FujiNet at %1. Card: %2.")
                                 .arg(QString::fromUtf8(osisession_boip_endpoint(m_session)), QString::fromUtf8(status)));
     else if (!osisession_fujinet_running(m_session))
         m_fujiNote->setText(QStringLiteral("FujiNet is off (Preferences ▸ FujiNet)."));
     else
-        m_fujiNote->setText(QStringLiteral("FujiNet is on. Cartridge: %1.").arg(QString::fromUtf8(status)));
+        m_fujiNote->setText(QStringLiteral("FujiNet is on. Card: %1.").arg(QString::fromUtf8(status)));
     state[0] = '\0';
     osidebug_fujinet_state(m_dbg, state, int(sizeof state));
     setText(m_fujiState, stripControl(state));
@@ -1652,7 +1601,7 @@ void DebuggerWindow::refreshPage(int page, bool live)
     case TAB_VIDEO: refreshVideo(std::exchange(m_videoForce, false)); break;
     case TAB_BREAKS: refreshBps(); break;
     case TAB_WATCHES: refreshWatches(false); break;
-    case TAB_CART: refreshCart(); break;
+    case TAB_CARD: refreshCard(); break;
     case TAB_TRACE: refreshHist(0, false); break;
     case TAB_HISTORY: if (!live) refreshHist(1, false); break;
     case TAB_SOUND: refreshSound(); break;
@@ -1697,9 +1646,9 @@ void DebuggerWindow::recentreOnStop()
     m_hSeen[0] = m_hSeen[1] = -1;
     m_videoForce = true;
     refreshAll();
-    osidebug_cpu c;
+    osidebug_cpu c = {};
     osidebug_cpu_get(m_dbg, &c);
-    scrollMemory(m_hl && m_hlSpace == memSpace() ? m_hlLo : memSpace() == OSI_SPACE_PROG ? (uint32_t)c.pc : 0u);
+    scrollMemory(m_hl && m_hlSpace == memSpace() ? m_hlLo : memSpace() == OSI_SPACE_CPU ? (uint32_t)c.pc : 0u);
     for (QPlainTextEdit *view : m_hText)
         view->verticalScrollBar()->setValue(view->verticalScrollBar()->maximum());
 }
@@ -1902,8 +1851,8 @@ void DebuggerWindow::breakAt()
 }
 
 /* A number typed into an entry: a label first, then bare digits as hex (as in
- * the sibling debuggers), then whatever the engine evaluates ($0900, 0x900,
- * 900h, r3+4, label+2; the console itself reads bare digits as decimal).
+ * the sibling debuggers), then whatever the engine evaluates ($D000, 0xD000,
+ * D000h, label+2; the console itself reads bare digits as decimal).
  * When it is none of those, the reason goes to *why, or to the status bar
  * without. */
 bool DebuggerWindow::numberOf(const QString &text, long *out, QString *why)
@@ -1921,10 +1870,10 @@ bool DebuggerWindow::numberOf(const QString &text, long *out, QString *why)
         bool ok;
         v = t.toLong(&ok, 16);
         if (!ok) reason = QStringLiteral("Not a number");
-    } else if (osisym_parse_range(m_dbg, OSI_SPACE_PROG, utf8.constData(), &lo, &hi) && lo == hi) {
+    } else if (osisym_parse_range(m_dbg, OSI_SPACE_CPU, utf8.constData(), &lo, &hi) && lo == hi) {
         v = lo;
     } else {
-        reason = QStringLiteral("Not a number ($0900, or a label): %1").arg(t);
+        reason = QStringLiteral("Not a number ($D000, or a label): %1").arg(t);
     }
     if (reason.isEmpty()) {
         *out = v;
@@ -1958,21 +1907,17 @@ bool DebuggerWindow::rangeOf(const QString &startText, const QString &endText, i
     const QString start = startText.trimmed(), end = endText.trimmed();
     if (end.isEmpty()) {
         if (!osisym_parse_range(m_dbg, space, start.toUtf8().constData(), &first, &last)) {
-            *why = QStringLiteral("Not %1 in the %2 space: %3")
-                       .arg(space == OSI_SPACE_VRAM ? QStringLiteral("a cell (row,col) or range")
-                                                    : space == OSI_SPACE_SCRATCH ? QStringLiteral("a register (r9, j, 9)")
-                                                                                 : QStringLiteral("an address, label or range"),
-                            QString::fromUtf8(osimem_space_name(space)), start);
+            *why = QStringLiteral("Not an address, label or range: %1").arg(start);
             return false;
         }
     } else {
         uint32_t ignore;
         if (!osisym_parse_range(m_dbg, space, start.toUtf8().constData(), &first, &ignore)) {
-            *why = QStringLiteral("Not an address in the %1 space: %2").arg(QString::fromUtf8(osimem_space_name(space)), start);
+            *why = QStringLiteral("Not an address: %1").arg(start);
             return false;
         }
         if (!osisym_parse_range(m_dbg, space, end.toUtf8().constData(), &last, &ignore)) {
-            *why = QStringLiteral("Not an address in the %1 space: %2").arg(QString::fromUtf8(osimem_space_name(space)), end);
+            *why = QStringLiteral("Not an address: %1").arg(end);
             return false;
         }
     }
@@ -1994,40 +1939,11 @@ void DebuggerWindow::setReg(int reg)
     QLineEdit *e = m_reg[reg];
     long v = 0;
     QString why;
-    bool ok;
-    if (reg == OSI_REG_ISAR) {
-        /* upper.lower in octal, or a plain octal number */
-        const QString t = e->text().trimmed();
-        const QStringList parts = t.split(QLatin1Char('.'));
-        bool a = false, b = false;
-        if (parts.size() == 2) {
-            const int upper = parts[0].toInt(&a, 8), lower = parts[1].toInt(&b, 8);
-            ok = a && b && upper >= 0 && upper < 8 && lower >= 0 && lower < 8;
-            v = upper * 8 + lower;
-        } else {
-            v = t.toLong(&a, 8);
-            ok = a && v >= 0 && v < 64;
-        }
-        if (!ok) why = QStringLiteral("The ISAR is octal, upper.lower (3.5) or 0-77");
-    } else {
-        ok = numberOf(e->text(), &v, &why);
-    }
+    const bool ok = numberOf(e->text(), &v, &why);
     if (!osidebug_is_stopped(m_dbg)) message(QStringLiteral("Stop the machine first"));
     else if (!ok) message(why);
     else osidebug_cpu_set(m_dbg, reg, (int)v);
     e->clearFocus();
-    resync();
-}
-
-/* The K depth entry: r59 = 40 + 2 * depth, the BIOS's stack pointer. */
-void DebuggerWindow::setKDepth()
-{
-    bool ok = false;
-    const int depth = m_kdepth->text().trimmed().toInt(&ok, 10);
-    if (!osidebug_is_stopped(m_dbg)) message(QStringLiteral("Stop the machine first"));
-    else if (!ok || depth < 0 || depth > 9) message(QStringLiteral("The K stack holds 0-9 returns"));
-    else osidebug_cpu_set(m_dbg, OSI_REG_R0 + 59, 40 + 2 * depth);
-    m_kdepth->clearFocus();
     resync();
 }
 
@@ -2089,7 +2005,7 @@ void DebuggerWindow::memSearch(bool backward)
         m_srchNote->setText(QStringLiteral("Not found"));
         message(QStringLiteral("Not found"));
     } else {
-        m_srchNote->setText(QStringLiteral("Found at $%1").arg(hx(found, space == OSI_SPACE_CART ? 5 : 4)));
+        m_srchNote->setText(QStringLiteral("Found at $%1").arg(hx(found, 4)));
         showInMemory(space, found, found + (uint32_t)n - 1);
     }
 }
@@ -2135,7 +2051,7 @@ void DebuggerWindow::addBreakpoint()
         return;
     }
     const QByteArray cond = m_bpCond->text().trimmed().toUtf8();
-    if (osidebug_breakpoint_add(m_dbg, kind.type, kind.space, lo, hi, cond.constData()) < 0) {
+    if (osidebug_breakpoint_add(m_dbg, kind.type, lo, hi, cond.constData()) < 0) {
         m_bpMsg->setText(QStringLiteral("The condition does not parse"));
         return;
     }
@@ -2146,21 +2062,16 @@ void DebuggerWindow::addBreakpoint()
     resync();
 }
 
-/* A symbol file the user picks, or (fromFile false) the <cart>.sym/.map/.noi
- * beside the opened cartridge. */
-void DebuggerWindow::loadSymbols(bool fromFile)
+/* A symbol file the user picks: ld65's -Ln .lbl, a -m map, or an "AAAA name" list. */
+void DebuggerWindow::loadSymbols()
 {
-    QString path;
-    if (fromFile) {
-        const QString cart = QString::fromUtf8(osisession_cart_path(m_session));
-        path = QFileDialog::getOpenFileName(
-            this, QStringLiteral("Load Symbols"), cart.isEmpty() ? QString() : QFileInfo(cart).absolutePath(),
-            QStringLiteral("Symbol files (*.map *.lst *.sym *.txt);;All files (*)"));
-        if (path.isEmpty()) return;
-    }
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Load Symbols"), QString(),
+        QStringLiteral("Symbol files (*.lbl *.map *.sym *.txt);;All files (*)"));
+    if (path.isEmpty()) return;
     char msg[512] = "";
     const QByteArray p = path.toLocal8Bit();
-    osidebug_load_symbols(m_dbg, fromFile ? p.constData() : nullptr, msg, sizeof msg);
+    osidebug_load_symbols(m_dbg, p.constData(), msg, sizeof msg);
     say(msg[0] ? stripControl(msg) : QStringLiteral("No symbols found"));
     refreshSymbols(true);
     resync();
@@ -2208,7 +2119,7 @@ void DebuggerWindow::popOut(int tab)
     auto *win = new PopWindow;
     win->setAttribute(Qt::WA_DeleteOnClose);
     win->setObjectName(QStringLiteral("debugger-pop-%1").arg(QLatin1String(kTabs[tab].name)));
-    win->setWindowTitle(QStringLiteral("Channel F Debugger - %1").arg(QLatin1String(kTabs[tab].label)));
+    win->setWindowTitle(QStringLiteral("FujiNet Go OSI Debugger - %1").arg(QLatin1String(kTabs[tab].label)));
     win->setProperty("osiHelpContext", QStringLiteral("debugger/%1").arg(QLatin1String(kTabs[tab].help)));
     auto *layout = new QVBoxLayout(win);
     auto *bar = new QHBoxLayout;

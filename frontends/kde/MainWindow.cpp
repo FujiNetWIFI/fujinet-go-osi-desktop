@@ -11,7 +11,9 @@
 
 #include "MainWindow.h"
 
+#include <QActionGroup>
 #include <QApplication>
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -20,6 +22,7 @@
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMimeData>
@@ -40,8 +43,10 @@
 
 namespace {
 
-const char *const kCartFilter =
-    "Channel F cartridges (*.bin *.rom *.osi *.zip *.BIN *.ROM *.OSI *.ZIP);;All files (*)";
+const char *const kDiskFilter =
+    "OS-65D disk images (*.65d *.os5 *.zip *.65D *.OS5 *.ZIP);;All files (*)";
+const char *const kTapeFilter =
+    "Cassette files (*.bas *.lod *.txt *.BAS *.LOD *.TXT);;All files (*)";
 
 QString local(const char *s) { return QString::fromUtf8(s ? s : ""); }
 
@@ -49,16 +54,6 @@ bool envOn(const char *name)
 {
     const QByteArray v = qgetenv(name);
     return !v.isEmpty() && v[0] != '0';
-}
-
-/* An action whose key works from every window of the app (the Controllers
- * window and the Debugger have the keyboard too). */
-QAction *appShortcut(QWidget *owner, QAction *a, const QKeySequence &key)
-{
-    a->setShortcut(key);
-    a->setShortcutContext(Qt::ApplicationShortcut);
-    owner->addAction(a);
-    return a;
 }
 
 /* A status line that elides instead of widening the window. */
@@ -85,12 +80,6 @@ void warnWithHelp(QWidget *parent, const QString &title, const QString &text, co
     if (box.clickedButton() == help) osiHelpShow(parent, helpContext);
 }
 
-int machineSetting(osisession *s)
-{
-    const int m = osisession_get_int(s, "machine", OSI_MACHINE_OSI);
-    return m >= 0 && m < OSI_MACHINE_COUNT ? m : OSI_MACHINE_OSI;
-}
-
 } // namespace
 
 MainWindow::MainWindow(osisession *session, QWidget *parent)
@@ -107,20 +96,34 @@ MainWindow::MainWindow(osisession *session, QWidget *parent)
     m_stack->setContentsMargins(0, 0, 0, 0);
     m_stack->setSpacing(0);
 
-    auto *gpu = new DisplayWidget(session, central);
-    m_display = gpu;
-    m_stack->addWidget(gpu, 1);
-    setCentralWidget(central);
-    /* No usable GPU device: fall back to painting in software */
-    connect(gpu, &QRhiWidget::renderFailed, this, &MainWindow::useSoftwareDisplay, Qt::QueuedConnection);
+    if (envOn("OSI_SOFTWARE_DISPLAY")) {
+        /* a rig with no usable GPU (a private Xvnc: its GL swap stalls the
+         * event loop to one turn a second) paints in software from the start */
+        auto *soft = new SoftDisplayWidget(session, central);
+        m_display = soft;
+        m_stack->addWidget(soft, 1);
+        setCentralWidget(central);
+    } else {
+        auto *gpu = new DisplayWidget(session, central);
+        m_display = gpu;
+        m_stack->addWidget(gpu, 1);
+        setCentralWidget(central);
+        /* No usable GPU device: fall back to painting in software */
+        connect(gpu, &QRhiWidget::renderFailed, this, &MainWindow::useSoftwareDisplay, Qt::QueuedConnection);
+    }
 
     m_dot = new QLabel(QStringLiteral("●"));
     auto *status = new ElidedLabel;
     status->setText(QStringLiteral("Starting..."));
     status->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_status = status;
+    m_lock = new QLabel;
+    m_mode = new QLabel;
+    m_tape = new QLabel;
+    m_paste = new QLabel;
     statusBar()->addWidget(m_dot);
     statusBar()->addWidget(m_status, 1);
+    for (QLabel *l : { m_paste, m_tape, m_lock, m_mode }) statusBar()->addPermanentWidget(l);
 
     m_toast = new QLabel(this);
     m_toast->setWordWrap(true);
@@ -148,20 +151,13 @@ MainWindow::MainWindow(osisession *session, QWidget *parent)
 
 void MainWindow::start()
 {
-    if (osisession_start(m_session, nullptr) != 0) {
-        const QString why = local(osisession_last_error(m_session));
-        if (why.contains(QStringLiteral("BIOS"))) {
-            /* the saved cartridge is a game and the BIOS is gone: import it, or
-             * go on without the cartridge */
-            needsBiosAlert(QStringLiteral("Cannot Start the Console"), why, [this] { start(); },
-                           [this] {
-                               osisession_set_str(m_session, "cart", "");
-                               start();
-                           });
-        } else {
-            QMessageBox::warning(this, QStringLiteral("Cannot Start the Console"), why);
-        }
-    }
+    if (osisession_start(m_session, nullptr) != 0)
+        QMessageBox::warning(this, QStringLiteral("Cannot Start the Challenger"),
+                             local(osisession_last_error(m_session)));
+    osisession_set_key_mode(m_session, osisession_get_int(m_session, "key_mode", OSI_KEYMODE_TYPING));
+    /* the frame's size is known only now */
+    applyPicture();
+    m_display->widget()->setFocus();
     updateStatus();
     syncMenus();
     openAtLaunch();
@@ -183,24 +179,49 @@ void MainWindow::openAtLaunch()
 
 void MainWindow::buildMenus()
 {
-    QMenu *machine = menuBar()->addMenu(QStringLiteral("&Machine"));
-    machine->addAction(QStringLiteral("&Open Cartridge…"), QKeySequence(Qt::CTRL | Qt::Key_O), this, [this] {
-        const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Open Cartridge"), QString(),
-                                                       QString::fromUtf8(kCartFilter));
-        if (!f.isEmpty()) openCart(f);
-    });
-    machine->addAction(QStringLiteral("&Eject Cartridge"), this, [this] {
-        if (osisession_eject(m_session) != 0)
-            QMessageBox::warning(this, QStringLiteral("Eject failed"), local(osisession_last_error(m_session)));
-        else
-            toast(QStringLiteral("Cartridge ejected: back to the FujiNet CONFIG"));
+    QMenu *file = menuBar()->addMenu(QStringLiteral("&File"));
+    file->addAction(QStringLiteral("&Import Disk to SD…"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I), this,
+                    &MainWindow::importToSd);
+    file->addAction(QStringLiteral("Open &SD Folder"), this, &MainWindow::openSdFolder);
+    file->addSeparator();
+    QMenu *tape = file->addMenu(QStringLiteral("&Cassette"));
+    tape->addAction(QStringLiteral("&Play Tape…"), this, &MainWindow::playTape);
+    m_recordAction = tape->addAction(QStringLiteral("&Record"), this, [this] {
+        osisession_tape_record(m_session);
+        toast(QStringLiteral("Recording: SAVE in BASIC now"));
         updateStatus();
     });
-    machine->addAction(QStringLiteral("&Import Cartridge to SD…"), this, &MainWindow::importToSd);
-    machine->addAction(QStringLiteral("Open &SD Folder"), this, &MainWindow::openSdFolder);
-    machine->addSeparator();
-    machine->addAction(QStringLiteral("Import &BIOS…"), this, [this] { importRoms(false); });
-    machine->addAction(QStringLiteral("Import BIOS from a &Folder…"), this, [this] { importRoms(true); });
+    m_stopAction = tape->addAction(QStringLiteral("S&top"), this, [this] {
+        osisession_tape_stop(m_session);
+        updateStatus();
+    });
+    m_saveTapeAction = tape->addAction(QStringLiteral("&Save Recording…"), this, &MainWindow::saveTape);
+    connect(tape, &QMenu::aboutToShow, this, &MainWindow::syncMenus);
+    file->addSeparator();
+    file->addAction(QStringLiteral("&Quit"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Q), this,
+                    [this] { close(); });
+
+    QMenu *edit = menuBar()->addMenu(QStringLiteral("&Edit"));
+    edit->addAction(QStringLiteral("&Copy Screen Text"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C), this,
+                    &MainWindow::copyScreenText);
+    edit->addAction(QStringLiteral("&Paste"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_V), this,
+                    &MainWindow::pasteText);
+    m_cancelPasteAction = edit->addAction(QStringLiteral("Ca&ncel Paste"), this, [this] {
+        osisession_paste_cancel(m_session);
+        updateStatus();
+    });
+    connect(edit, &QMenu::aboutToShow, this, &MainWindow::syncMenus);
+
+    QMenu *machine = menuBar()->addMenu(QStringLiteral("&Machine"));
+    /* Break acts through its key binding too (Pause by default, remappable);
+     * the menu shows the bound key and does not claim it as a shortcut, so
+     * the binding stays the one that acts. */
+    m_breakAction = machine->addAction(QStringLiteral("&Break"), this, [this] {
+        osisession_break(m_session);
+        toast(QStringLiteral("BREAK"));
+    });
+    machine->addAction(QStringLiteral("Power &Cycle"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), this,
+                       [this] { restartSession(); });
     machine->addSeparator();
     m_pauseAction = machine->addAction(QStringLiteral("&Pause"));
     m_pauseAction->setCheckable(true);
@@ -208,53 +229,41 @@ void MainWindow::buildMenus()
         osisession_set_paused(m_session, on ? 1 : 0);
         updateStatus();
     });
-    /* Reset acts through its key binding too (F1 by default, remappable); the
-     * menu shows the bound key and does not claim it as a shortcut, so the
-     * binding stays the one that acts. */
-    m_resetAction = machine->addAction(QStringLiteral("&Reset"), this, [this] {
-        osisession_reset(m_session);
-        toast(QStringLiteral("Console RESET"));
-    });
-    machine->addAction(QStringLiteral("Reset to &CONFIG"), QKeySequence(Qt::CTRL | Qt::Key_R), this, [this] {
-        if (osisession_reset_to_config(m_session) != 0)
-            QMessageBox::warning(this, QStringLiteral("Reset failed"), local(osisession_last_error(m_session)));
-        else
-            toast(QStringLiteral("Back to the FujiNet CONFIG"));
+    m_lockAction = machine->addAction(QStringLiteral("SHIFT &LOCK"));
+    m_lockAction->setCheckable(true);
+    connect(m_lockAction, &QAction::triggered, this, [this](bool on) {
+        if ((osisession_shift_lock(m_session) != 0) != on) {
+            osisession_press(m_session, OSI_TARGET_SHIFT_LOCK, 1);
+            osisession_press(m_session, OSI_TARGET_SHIFT_LOCK, 0);
+        }
         updateStatus();
     });
+    machine->addSeparator();
+    auto *modes = new QActionGroup(this);
+    m_typingAction = machine->addAction(QStringLiteral("&Typing Keys"));
+    m_positionalAction = machine->addAction(QStringLiteral("P&ositional Keys"));
+    for (QAction *a : { m_typingAction, m_positionalAction }) {
+        a->setCheckable(true);
+        modes->addAction(a);
+    }
+    connect(m_typingAction, &QAction::triggered, this, [this] { setKeyMode(OSI_KEYMODE_TYPING); });
+    connect(m_positionalAction, &QAction::triggered, this, [this] { setKeyMode(OSI_KEYMODE_POSITIONAL); });
     connect(machine, &QMenu::aboutToShow, this, &MainWindow::syncMenus);
     machine->addSeparator();
     machine->addAction(QStringLiteral("P&references…"), QKeySequence(Qt::CTRL | Qt::Key_Comma), this,
                        &MainWindow::showSettings);
-    machine->addSeparator();
-    machine->addAction(QStringLiteral("&Quit"), QKeySequence::Quit, this, [this] { close(); });
 
     QMenu *view = menuBar()->addMenu(QStringLiteral("&View"));
     view->addAction(QStringLiteral("&Controllers"), QKeySequence(Qt::Key_F9), this, &MainWindow::toggleControllers);
     view->addAction(QStringLiteral("&Debugger"), QKeySequence(Qt::Key_F12), this,
                     [this] { DebuggerWindow::toggleFor(this, m_session); });
     view->addSeparator();
-    m_tvAction = view->addAction(QStringLiteral("&TV Aspect"));
-    m_tvAction->setCheckable(true);
-    m_tvAction->setToolTip(QStringLiteral("Show the picture across a 4:3 television, as the console does; "
-                                          "off shows square pixels"));
-    connect(m_tvAction, &QAction::triggered, this, [this](bool on) {
-        /* the family's "aspect": 0 the TV's 4:3, 1 square pixels */
-        osisession_set_int(m_session, "aspect", on ? 0 : 1);
-        applyPicture();
-    });
-    m_smoothAction = view->addAction(QStringLiteral("&Smooth Scaling"));
-    m_smoothAction->setCheckable(true);
-    connect(m_smoothAction, &QAction::triggered, this, [this](bool on) {
-        osisession_set_int(m_session, "smooth", on ? 1 : 0);
-        applyPicture();
-    });
-    view->addAction(QStringLiteral("&Fullscreen"), QKeySequence(Qt::Key_F11), this, [this] {
+    view->addAction(QStringLiteral("&Full Screen"), QKeySequence(Qt::Key_F11), this, [this] {
         if (isFullScreen()) showNormal(); else showFullScreen();
     });
 
-    QMenu *fuji = menuBar()->addMenu(QStringLiteral("&FujiNet"));
-    fuji->addAction(QStringLiteral("FujiNet &Web UI"), this, [this] {
+    QMenu *fuji = menuBar()->addMenu(QStringLiteral("F&ujiNet"));
+    fuji->addAction(QStringLiteral("Open &Web UI"), this, [this] {
         if (osisession_fujinet_external(m_session)) {
             toast(QStringLiteral("FujiNet is external: use its own web UI"));
             return;
@@ -272,11 +281,17 @@ void MainWindow::buildMenus()
         }
         fujinet_log_show(this, m_session);
     });
+    fuji->addAction(QStringLiteral("&Restart FujiNet"), this, [this] {
+        restartSession();
+        toast(QStringLiteral("FujiNet restarted"));
+    });
 
     QMenu *help = menuBar()->addMenu(QStringLiteral("&Help"));
-    connect(appShortcut(this, help->addAction(QStringLiteral("FujiNet Go OSI &Help")),
-                        QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H)),
-            &QAction::triggered, this, [this] {
+    QAction *helpAct = help->addAction(QStringLiteral("FujiNet Go OSI &Help"));
+    helpAct->setShortcuts({ QKeySequence(Qt::Key_F1), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H) });
+    helpAct->setShortcutContext(Qt::ApplicationShortcut);
+    addAction(helpAct);
+    connect(helpAct, &QAction::triggered, this, [this] {
         osiHelpFor(QApplication::activeWindow() ? QApplication::activeWindow() : this);
     });
     help->addSeparator();
@@ -284,28 +299,44 @@ void MainWindow::buildMenus()
     syncMenus();
 }
 
-/* The bound key of the console's RESET as the menu's shortcut text (it
- * follows a rebinding), and the state of the checkable items. */
+/* The bound keys of BREAK as the menu's shortcut text (they follow a
+ * rebinding), and the state of the checkable items. */
 void MainWindow::syncMenus()
 {
-    const osi_binding b = osisession_binding_get(m_session, OSI_TARGET_SWITCH(OSI_SW_RESET));
+    const osi_binding b = osisession_binding_get(m_session, OSI_TARGET_BREAK);
     char key[48] = "";
     if (b.keysym) osisession_keysym_name(b.keysym, key, sizeof key);
-    const QString text = QStringLiteral("&Reset");
-    m_resetAction->setText(key[0] ? text + QLatin1Char('\t') + local(key) : text);
+    const QString text = QStringLiteral("&Break");
+    m_breakAction->setText(key[0] ? text + QLatin1Char('\t') + local(key) : text);
     m_pauseAction->setChecked(osisession_is_paused(m_session) != 0);
+    m_lockAction->setChecked(osisession_shift_lock(m_session) != 0);
+    const bool pos = osisession_key_mode(m_session) == OSI_KEYMODE_POSITIONAL;
+    m_typingAction->setChecked(!pos);
+    m_positionalAction->setChecked(pos);
+    osi_tape_state ts;
+    osisession_tape_state(m_session, &ts);
+    m_recordAction->setEnabled(!ts.recording);
+    m_stopAction->setEnabled(ts.playing || ts.recording);
+    m_saveTapeAction->setEnabled(ts.recorded > 0);
+    m_cancelPasteAction->setEnabled(osisession_paste_pending(m_session) > 0);
+}
+
+void MainWindow::setKeyMode(int mode)
+{
+    osisession_set_key_mode(m_session, mode);
+    osisession_set_int(m_session, "key_mode", mode);
+    updateStatus();
 }
 
 void MainWindow::showAbout()
 {
     QMessageBox::about(this, QStringLiteral("About FujiNet Go OSI"),
         QStringLiteral("<b>FujiNet Go OSI</b> %1<br><br>"
-                       "The Fairchild Channel F with a built-in FujiNet cartridge.<br><br>"
-                       "The console is MAME's Channel F (the driver by Juergen Buchmueller, Frank Palazzolo "
-                       "and Sean Riddle; the F8 processor and the cartridge slot by Juergen Buchmueller and "
-                       "the MAME team), transposed to C. The FujiNet firmware and the cartridge are by "
-                       "Thomas Cherryhomes and the FujiNet contributors (GPL-3.0-or-later). No BIOS or other "
-                       "copyrighted ROM is part of the app.<br><br>"
+                       "The Ohio Scientific Challenger 1P with a FujiNet card on J1.<br><br>"
+                       "The Challenger's board, its 6502 and the Model 630 are modelled on MAME's Ohio "
+                       "Scientific driver (Dirk Best and the MAME team), transposed to C. The FujiNet "
+                       "firmware and the card are by Thomas Cherryhomes and the FujiNet contributors "
+                       "(GPL-3.0-or-later).<br><br>"
                        "Copyright &copy; 2026 Thomas Cherryhomes -- GPL-3.0-or-later<br>"
                        "<a href=\"https://fujinet.online/\">fujinet.online</a> &middot; "
                        "<a href=\"https://github.com/FujiNetWIFI/fujinet-go-osi-desktop/issues\">"
@@ -320,6 +351,7 @@ void MainWindow::showSettings()
     const bool restart = SettingsDialog::run(this, m_session);
     applyPicture();
     syncMenus();
+    m_display->widget()->setFocus();
     if (restart) restartSession();
 }
 
@@ -332,6 +364,7 @@ void MainWindow::useSoftwareDisplay()
     m_stack->replaceWidget(old, soft);
     delete old;   /* the GPU display, which stops its feed */
     applyPicture();
+    soft->setFocus();
 }
 
 void MainWindow::applyPicture()
@@ -339,30 +372,20 @@ void MainWindow::applyPicture()
     const bool tv = osisession_get_int(m_session, "aspect", 0) == 0;
     const bool smooth = osisession_get_int(m_session, "smooth", 0) != 0;
     int num = 4, den = 3;
-    osisession_display_aspect(machineSetting(m_session), tv ? 0 : 1, &num, &den);
+    osisession_display_aspect(osisession_get_int(m_session, "display_area", OSI_AREA_TV), tv ? 0 : 1, &num, &den);
     m_display->setAspect(num, den);
     m_display->setSmooth(smooth);
-    if (m_tvAction) m_tvAction->setChecked(tv);
-    if (m_smoothAction) m_smoothAction->setChecked(smooth);
 }
 
 /* A machine option changed: a power cycle with the new settings (a full
  * restart when FujiNet, audio or the gamepads were switched). */
 void MainWindow::restartSession()
 {
-    if (osisession_restart(m_session) != 0) {
-        const QString why = local(osisession_last_error(m_session));
-        if (why.contains(QStringLiteral("BIOS")))
-            needsBiosAlert(QStringLiteral("Restart failed"), why, [this] { restartSession(); },
-                           [this] {
-                               osisession_set_str(m_session, "cart", "");
-                               restartSession();
-                           });
-        else
-            QMessageBox::warning(this, QStringLiteral("Restart failed"), why);
-    } else {
-        toast(QStringLiteral("Machine options applied (power cycled)"));
-    }
+    if (osisession_restart(m_session) != 0)
+        QMessageBox::warning(this, QStringLiteral("Restart failed"), local(osisession_last_error(m_session)));
+    else
+        toast(QStringLiteral("Power cycled"));
+    osisession_set_key_mode(m_session, osisession_get_int(m_session, "key_mode", OSI_KEYMODE_TYPING));
     applyPicture();
     osiControllersRefresh();
     updateStatus();
@@ -380,8 +403,7 @@ void MainWindow::tick()
 {
     drainSysactions();
     if (++m_ticks % 3 == 0) pollGamepads();
-    if (m_ticks % 5 == 0) checkNeedsBios(false);
-    if (m_ticks % 10 == 0) updateStatus();
+    updateStatus();
 }
 
 void MainWindow::drainSysactions()
@@ -393,10 +415,8 @@ void MainWindow::drainSysactions()
 void MainWindow::runSysaction(int sa)
 {
     switch (sa) {
-    case OSI_SYSACT_RESET_CONFIG:
-        osisession_sysaction(m_session, sa);
-        toast(QStringLiteral("Back to the FujiNet CONFIG"));
-        updateStatus();
+    case OSI_SYSACT_POWER_CYCLE:
+        restartSession();
         break;
     case OSI_SYSACT_DEBUG_STOP:
         DebuggerWindow::showFor(this, m_session);
@@ -418,25 +438,37 @@ void MainWindow::updateStatus()
 {
     QString text;
     bool on = false;
-    const QString cart = local(osisession_cart_path(m_session));
     if (!osisession_is_running(m_session)) {
         text = QStringLiteral("Stopped");
     } else {
-        char st[160];
-        osisession_cart_status(m_session, st, sizeof st);
-        on = osisession_cart_link_up(m_session) == 1;
+        char st[160] = "";
+        osisession_card_status(m_session, st, sizeof st);
+        on = osisession_card_link_up(m_session) == 1;
         text = QStringLiteral("FujiNet: %1").arg(local(st));
-        if (!cart.isEmpty())
-            text = QStringLiteral("%1 — %2").arg(QFileInfo(cart).fileName(), text);
-        else if (!osisession_cart_booted_game(m_session))
-            text = QStringLiteral("CONFIG — %1").arg(text);
         if (osisession_is_paused(m_session)) text = QStringLiteral("Paused — %1").arg(text);
-        if (osisession_needs_bios(m_session)) text = QStringLiteral("Needs BIOS — %1").arg(text);
     }
-    m_status->setText(text);
-    m_status->setToolTip(text);
+    if (m_status->text() != text) {
+        m_status->setText(text);
+        m_status->setToolTip(text);
+    }
     m_dot->setStyleSheet(on ? QStringLiteral("color: %1;").arg(osiAccentTextColor(this).name())
                             : QStringLiteral("color: gray;"));
+
+    const bool lock = osisession_shift_lock(m_session) != 0;
+    m_lock->setText(lock ? QStringLiteral("SHIFT LOCK") : QString());
+    m_lock->setStyleSheet(lock ? QStringLiteral("color: %1; font-weight: bold;").arg(osiAccentTextColor(this).name())
+                               : QString());
+    m_mode->setText(osisession_key_mode(m_session) == OSI_KEYMODE_POSITIONAL ? QStringLiteral("Positional")
+                                                                              : QStringLiteral("Typing"));
+    osi_tape_state ts;
+    osisession_tape_state(m_session, &ts);
+    QString tape;
+    if (ts.playing) tape = QStringLiteral("Tape: playing %1/%2").arg(ts.pos).arg(ts.len);
+    else if (ts.recording) tape = QStringLiteral("Tape: recording %1 bytes").arg(ts.recorded);
+    else if (ts.recorded) tape = QStringLiteral("Tape: %1 bytes recorded").arg(ts.recorded);
+    m_tape->setText(tape);
+    const int pend = osisession_paste_pending(m_session);
+    m_paste->setText(pend > 0 ? QStringLiteral("Pasting: %1 left").arg(pend) : QString());
 }
 
 /* ---- toasts ---------------------------------------------------------------- */
@@ -467,122 +499,17 @@ void MainWindow::resizeEvent(QResizeEvent *e)
     if (m_toast->isVisible()) placeToast();
 }
 
-/* ---- the BIOS ---------------------------------------------------------------- */
-
-/* The "Needs BIOS" alert: what is missing and why, with Import BIOS…, Help and
- * Not Now. After an import `retry` runs (the thing that was refused, again);
- * Not Now runs `fallback`. Not exec(): this can run from the timer, and a
- * nested event loop would run it again. */
-void MainWindow::needsBiosAlert(const QString &title, const QString &why, std::function<void()> retry,
-                                std::function<void()> fallback)
-{
-    if (m_alertOpen) return;
-    m_alertOpen = true;
-    auto *box = new QMessageBox(QMessageBox::Information, title,
-                                QStringLiteral("This needs the console's BIOS"), QMessageBox::NoButton, this);
-    box->setAttribute(Qt::WA_DeleteOnClose);
-    box->setInformativeText(QStringLiteral("%1\n\nThe BIOS is not part of this app. Import your own copy (a file, a "
-                                           "zip such as MAME's osi.zip, or a folder) and the console runs it.")
-                                .arg(why));
-    QPushButton *import = box->addButton(QStringLiteral("Import BIOS…"), QMessageBox::AcceptRole);
-    QPushButton *help = box->addButton(QStringLiteral("Help"), QMessageBox::HelpRole);
-    box->addButton(QStringLiteral("Not Now"), QMessageBox::RejectRole);
-    box->setDefaultButton(import);
-    connect(box, &QMessageBox::buttonClicked, this, [this, import, help, retry, fallback](QAbstractButton *b) {
-        m_alertOpen = false;
-        if (b == help) {
-            osiHelpShow(this, QStringLiteral("nobios"));
-        } else if (b == import) {
-            importAndApply(false, QString(), retry);
-        } else if (fallback) {
-            fallback();
-        }
-    });
-    connect(box, &QDialog::finished, this, [this] { m_alertOpen = false; });
-    box->open();
-}
-
-void MainWindow::importRoms(bool folder, const QString &path)
-{
-    importAndApply(folder, path, nullptr);
-}
-
-/* Import, then power-cycle onto what was running when the BIOS had been the
- * missing piece (so CONFIG runs on it), or run `retry`. */
-bool MainWindow::importAndApply(bool folder, const QString &path, std::function<void()> retry)
-{
-    const int machine = machineSetting(m_session);
-    const bool had = osisession_have_bios(m_session, machine) != 0;
-    if (SettingsDialog::importRoms(this, m_session, folder, path) <= 0) return false;
-    const bool has = osisession_have_bios(m_session, machine) != 0;
-    if (!osisession_is_running(m_session)) {
-        start();
-    } else if (retry) {
-        retry();
-    } else if (!had && has) {
-        const QString cart = local(osisession_cart_path(m_session));
-        const int rc = cart.isEmpty() ? osisession_reset_to_config(m_session)
-                                      : osisession_load_cart(m_session, cart.toLocal8Bit().constData());
-        if (rc != 0)
-            QMessageBox::warning(this, QStringLiteral("Could not restart"), local(osisession_last_error(m_session)));
-        else
-            toast(QStringLiteral("BIOS imported: the console was power-cycled to use it"));
-    } else {
-        toast(QStringLiteral("BIOS imported: it takes effect at the next power cycle"));
-    }
-    m_needsBiosShown = false;
-    updateStatus();
-    return true;
-}
-
-/* A game met the stand-in on the network (or a FujiNet app called a BIOS
- * routine it lacks): say so once, with the way out. Shown again only after
- * the flag has cleared (a power cycle) and come back, or when forced. */
-void MainWindow::checkNeedsBios(bool force)
-{
-    const bool needs = osisession_needs_bios(m_session) != 0;
-    setProperty("osiHelpContext", needs ? QStringLiteral("nobios") : QStringLiteral("main"));
-    if (!needs) {
-        m_needsBiosShown = false;
-        return;
-    }
-    if (m_needsBiosShown && !force) return;
-    m_needsBiosShown = true;
-    char why[256] = "";
-    osisession_missing_reason(m_session, why, sizeof why);
-    needsBiosAlert(QStringLiteral("Needs BIOS"),
-                   why[0] ? local(why) : QStringLiteral("The console needs its BIOS to run this."), nullptr, nullptr);
-}
-
-/* ---- cartridges -------------------------------------------------------- */
-
-void MainWindow::openCart(const QString &path)
-{
-    if (osisession_load_cart(m_session, path.toLocal8Bit().constData()) != 0) {
-        const QString why = local(osisession_last_error(m_session));
-        if (why.contains(QStringLiteral("BIOS"))) {
-            m_needsBiosShown = true;
-            needsBiosAlert(QStringLiteral("Could not open"), why, [this, path] { openCart(path); }, nullptr);
-        } else {
-            QMessageBox::warning(this, QStringLiteral("Could not open"), why);
-        }
-        updateStatus();
-        return;
-    }
-    toast(QStringLiteral("Running %1").arg(QFileInfo(path).fileName()));
-    updateStatus();
-}
+/* ---- media, cassette, clipboard --------------------------------------------- */
 
 void MainWindow::importToSd()
 {
-    const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("Import Cartridge to SD"), QString(),
-                                                            QString::fromUtf8(kCartFilter));
+    const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("Import Disk to SD"), QString(),
+                                                            QString::fromUtf8(kDiskFilter));
     int n = 0;
     QString first;
     for (const QString &f : files) {
         char dest[1024];
-        if (osisession_import_cart_to_sd(m_session, f.toLocal8Bit().constData(), dest, sizeof dest) != 0) {
-            /* the FujiNet cartridge can serve only some images: the Help says which */
+        if (osisession_import_disk_to_sd(m_session, f.toLocal8Bit().constData(), dest, sizeof dest) != 0) {
             warnWithHelp(this, QStringLiteral("Import failed"),
                          QStringLiteral("%1: %2").arg(QFileInfo(f).fileName(), local(osisession_last_error(m_session))),
                          QStringLiteral("import-sd"));
@@ -591,9 +518,9 @@ void MainWindow::importToSd()
         if (!n++) first = QFileInfo(local(dest)).fileName();
     }
     if (n == 1)
-        toast(QStringLiteral("%1 is on the SD host: boot it from CONFIG").arg(first));
+        toast(QStringLiteral("%1 is on the SD host: mount it from CONFIG").arg(first));
     else if (n > 1)
-        toast(QStringLiteral("%1 cartridges are on the SD host: boot them from CONFIG").arg(n));
+        toast(QStringLiteral("%1 disks are on the SD host: mount them from CONFIG").arg(n));
 }
 
 void MainWindow::openSdFolder()
@@ -603,25 +530,71 @@ void MainWindow::openSdFolder()
     QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
 }
 
+void MainWindow::playTape()
+{
+    const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Play Tape"), QString(),
+                                                   QString::fromUtf8(kTapeFilter));
+    if (f.isEmpty()) return;
+    if (osisession_tape_play(m_session, f.toLocal8Bit().constData()) != 0)
+        warnWithHelp(this, QStringLiteral("Cannot play the tape"), local(osisession_last_error(m_session)),
+                     QStringLiteral("cassette"));
+    else
+        toast(QStringLiteral("Playing %1: LOAD in BASIC now").arg(QFileInfo(f).fileName()));
+    updateStatus();
+}
+
+void MainWindow::saveTape()
+{
+    const QString f = QFileDialog::getSaveFileName(this, QStringLiteral("Save Recording"), QStringLiteral("tape.bas"),
+                                                   QString::fromUtf8(kTapeFilter));
+    if (f.isEmpty()) return;
+    if (osisession_tape_save(m_session, f.toLocal8Bit().constData()) != 0)
+        warnWithHelp(this, QStringLiteral("Cannot save the recording"), local(osisession_last_error(m_session)),
+                     QStringLiteral("cassette"));
+    else
+        toast(QStringLiteral("Saved %1").arg(QFileInfo(f).fileName()));
+}
+
+void MainWindow::copyScreenText()
+{
+    char buf[16384];
+    const int n = osisession_screen_text(m_session, buf, sizeof buf);
+    if (n <= 0) {
+        toast(QStringLiteral("The screen is empty"));
+        return;
+    }
+    QApplication::clipboard()->setText(QString::fromUtf8(buf, n));
+    toast(QStringLiteral("Screen text copied"));
+}
+
+void MainWindow::pasteText()
+{
+    const QString text = QApplication::clipboard()->text();
+    if (text.isEmpty()) {
+        toast(QStringLiteral("The clipboard has no text"));
+        return;
+    }
+    const int n = osisession_paste(m_session, text.toUtf8().constData());
+    toast(QStringLiteral("Typing %1 characters").arg(n));
+    updateStatus();
+}
+
 void MainWindow::loadMedia(const QString &path)
 {
     const QByteArray p = path.toLocal8Bit();
-    /* a BIOS first: one may well be named .bin, as a cartridge can be */
-    if (osisession_media_is_rom(p.constData())) {
-        importRoms(false, path);
-        return;
-    }
-    char dest[1024];
+    char dest[1024] = "";
     if (osisession_import_media(m_session, p.constData(), dest, sizeof dest) != 0) {
-        QMessageBox::warning(this, QStringLiteral("Import failed"), local(osisession_last_error(m_session)));
+        warnWithHelp(this, QStringLiteral("Import failed"), local(osisession_last_error(m_session)),
+                     osisession_media_is_tape(p.constData()) ? QStringLiteral("cassette") : QStringLiteral("import-sd"));
         return;
     }
-    /* a cartridge is copied to the carts folder and opened from there; the
-     * rest went to FujiNet's SD folder */
-    if (osisession_media_is_cartridge(p.constData()))
-        openCart(local(dest));
+    if (osisession_media_is_tape(p.constData()))
+        toast(QStringLiteral("Playing %1 on the cassette: LOAD in BASIC now").arg(QFileInfo(path).fileName()));
+    else if (osisession_media_is_disk(p.constData()))
+        toast(QStringLiteral("%1 is on the SD host: mount it from CONFIG").arg(QFileInfo(local(dest)).fileName()));
     else
         toast(QStringLiteral("Copied to FujiNet's SD folder: mount it from CONFIG"));
+    updateStatus();
 }
 
 void MainWindow::activateFor(const QString &path)
@@ -635,32 +608,41 @@ void MainWindow::activateFor(const QString &path)
 
 /* ---- keys, drops, focus ------------------------------------------------------------- */
 
+/* One host key to the session: the key by position (the unshifted keysym from
+ * the scan code), the character it typed, the modifiers and the repeat flag. */
+void MainWindow::sendKey(QKeyEvent *e, bool down)
+{
+    const uint32_t ks = osiKeysymFromQt(e);
+    if (!ks) { if (down) QMainWindow::keyPressEvent(e); else QMainWindow::keyReleaseEvent(e); return; }
+
+    if (down) {
+        const int sa = osisession_key_sysaction(m_session, ks);
+        if (sa >= 0) {
+            if (!m_sysactDown[sa]) { m_sysactDown[sa] = true; runSysaction(sa); }
+            return;
+        }
+    } else {
+        const int sa = osisession_key_sysaction(m_session, ks);
+        if (sa >= 0) { m_sysactDown[sa] = false; return; }
+    }
+    if (!osiForwardKey(m_session, e, ks, down)) {
+        if (down) QMainWindow::keyPressEvent(e); else QMainWindow::keyReleaseEvent(e);
+    }
+}
+
 void MainWindow::keyPressEvent(QKeyEvent *e)
 {
-    if (e->isAutoRepeat()) return;
-    if (e->key() == Qt::Key_F9) { toggleControllers(); return; }
-    if (e->key() == Qt::Key_F12) { DebuggerWindow::toggleFor(this, m_session); return; }
+    if (e->key() == Qt::Key_F9) { if (!e->isAutoRepeat()) toggleControllers(); return; }
+    if (e->key() == Qt::Key_F12) { if (!e->isAutoRepeat()) DebuggerWindow::toggleFor(this, m_session); return; }
     if (osiIsAppKey(e)) { QMainWindow::keyPressEvent(e); return; }
-
-    const uint32_t ks = osiKeysymFromQt(e);
-    if (!ks) { QMainWindow::keyPressEvent(e); return; }
-
-    const int sa = osisession_key_sysaction(m_session, ks);
-    if (sa >= 0) {
-        if (!m_sysactDown[sa]) { m_sysactDown[sa] = true; runSysaction(sa); }
-        return;
-    }
-    if (!osisession_key(m_session, ks, 1)) QMainWindow::keyPressEvent(e);
+    sendKey(e, true);
 }
 
 void MainWindow::keyReleaseEvent(QKeyEvent *e)
 {
     if (e->isAutoRepeat()) return;
-    const uint32_t ks = osiKeysymFromQt(e);
-    if (!ks) { QMainWindow::keyReleaseEvent(e); return; }
-    const int sa = osisession_key_sysaction(m_session, ks);
-    if (sa >= 0) { m_sysactDown[sa] = false; return; }
-    if (!osisession_key(m_session, ks, 0)) QMainWindow::keyReleaseEvent(e);
+    if (osiIsAppKey(e)) { QMainWindow::keyReleaseEvent(e); return; }
+    sendKey(e, false);
 }
 
 bool MainWindow::event(QEvent *e)
@@ -680,9 +662,10 @@ void MainWindow::dragEnterEvent(QDragEnterEvent *e)
 void MainWindow::dropEvent(QDropEvent *e)
 {
     const QList<QUrl> urls = e->mimeData()->urls();
-    if (urls.isEmpty()) return;
-    const QString path = urls.first().toLocalFile();
-    if (!path.isEmpty()) loadMedia(path);
+    for (const QUrl &u : urls) {
+        const QString path = u.toLocalFile();
+        if (!path.isEmpty()) loadMedia(path);
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent *e)

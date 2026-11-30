@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -138,26 +139,49 @@ static long primary(parser *ps)
         while (is_name_char(*ps->p) && n + 1 < (int)sizeof name)
             name[n++] = *ps->p++;
         name[n] = '\0';
-        /* p[..] s[..] v[..] c[..] io[..]: a byte of one of the five spaces */
+        /* cpu[..] vram[..] color[..] card[..]: a byte of one of the four
+         * spaces; w[..]: a little-endian word of the CPU's */
         if (*ps->p == '[')
         {
-            int space = -1;
-            if (n == 1)
-                switch (name[0] | 0x20)
-                {
-                case 'p': space = 0; break;
-                case 's': space = 1; break;
-                case 'v': space = 2; break;
-                case 'c': space = 3; break;
-                default:  break;
-                }
-            else if (n == 2 && (name[0] | 0x20) == 'i' && (name[1] | 0x20) == 'o')
-                space = 4;
+            int space = -1, word = 0;
+            if (!strcasecmp(name, "cpu"))
+                space = 0;
+            else if (!strcasecmp(name, "vram") || !strcasecmp(name, "screen"))
+                space = 1;
+            else if (!strcasecmp(name, "color") || !strcasecmp(name, "colour"))
+                space = 2;
+            else if (!strcasecmp(name, "card"))
+                space = 3;
+            else if (!strcasecmp(name, "w"))
+                space = 0, word = 1;
             if (space >= 0)
             {
                 ps->p++;
-                return mem_read(ps, space);
+                if (!word)
+                    return mem_read(ps, space);
+                {
+                    long addr = expr_or(ps);
+                    long lowbyte = 0, highbyte = 0;
+                    if (!accept(ps, "]"))
+                        fail(ps, "missing ]");
+                    if (ps->ctx && ps->ctx->read8)
+                    {
+                        lowbyte = ps->ctx->read8(ps->ctx->user, 0, (uint32_t)addr & 0xFFFF);
+                        highbyte = ps->ctx->read8(ps->ctx->user, 0, ((uint32_t)addr + 1) & 0xFFFF);
+                    }
+                    return lowbyte | (highbyte << 8);
+                }
             }
+        }
+        /* D000h: a hex number with the h suffix (a label of that shape loses) */
+        if (n >= 2 && (name[n - 1] | 0x20) == 'h')
+        {
+            int digits = 1;
+            for (int i = 0; i < n - 1; i++)
+                if (!isxdigit((unsigned char)name[i]))
+                    digits = 0;
+            if (digits)
+                return strtol(name, NULL, 16);
         }
         /* o17: an octal number (a bare `o` is the overflow flag) */
         if (n >= 2 && (name[0] | 0x20) == 'o')

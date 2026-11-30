@@ -3,13 +3,12 @@
  * print, set, and every address argument the prompt takes.
  *
  *   numbers     $C000  0xC000  0C000h  49152  %1010  o17 (octal)
- *   names       whatever the context resolves: registers, flags, labels,
- *               vpos/hpos/frame/cycles, and value/addr (row/col, port) in a
- *               breakpoint condition
- *   memory      [expr] a PROG-space byte, and one per address space:
- *               p[expr] PROG, s[expr] the scratchpad, v[expr] the VRAM
- *               (row * 128 + col), c[expr] the cartridge's memory, io[expr]
- *               a port -- all side-effect free
+ *   names       whatever the context resolves: registers a x y s p pc, the
+ *               flags n v b d i z c, labels, vpos/hpos/frame/cycles, and
+ *               value/addr/old in a breakpoint condition
+ *   memory      [expr] a CPU byte, w[expr] a little-endian CPU word, and one
+ *               per address space: cpu[expr], vram[expr], color[expr],
+ *               card[expr] -- all side-effect free
  *   operators   C's, with C's precedence: unary - ! ~, * / %, + -, << >>,
  *               < <= > >=, == !=, &, ^, |, &&, ||
  *
@@ -30,7 +29,7 @@ typedef struct {
     /* A name to a value; return 1 if known. */
     int (*name)(void *user, const char *name, long *out);
     /* A byte of memory, without side effects. space is the osidebug_space
-     * (0 PROG, 1 SCRATCH, 2 VRAM, 3 CART, 4 IO). */
+     * (0 CPU, 1 VRAM, 2 COLOR, 3 CARD). */
     uint8_t (*read8)(void *user, int space, uint32_t addr);
     void *user;
 } expr_ctx;

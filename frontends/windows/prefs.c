@@ -1,13 +1,14 @@
 /*
  * The Preferences window: a tab per page -- Machine, Display & Audio, Input,
- * FujiNet, ROMs -- over the same settings keys as the other frontends'
+ * FujiNet -- over the same settings keys as the other frontends'
  * Preferences, so a machine configured in one comes up the same in another.
  * A Help button (and F1) opens the Help topic of the page showing.
  *
- * The picture, the volume, the right stick, the gamepad assignments and the
- * controls apply at once. The machine, the BIOS and the host options (audio,
- * gamepads, FujiNet) wait for the window to close, which hands the main
- * window one "dirty" flag so it power-cycles once for the lot.
+ * The picture shape, smoothing, the volume, the key mode, the gamepad
+ * assignments and the controls apply at once. The machine, the card, the
+ * display area and the host options (audio, gamepads, FujiNet) wait for the
+ * window to close, which hands the main window one "dirty" flag so it
+ * power-cycles once for the lot.
  *
  * Laid out in 96-dpi units through osi_scale() and rebuilt on WM_DPICHANGED;
  * each page is a set of children of the window shown or hidden under a tab
@@ -23,7 +24,6 @@
 #include <shellapi.h>
 
 #include "help/help_window.h"
-#include "import.h"
 #include "key_forward.h"
 #include "resource.h"
 
@@ -34,7 +34,6 @@
 #define PREFS_CLASS "FujiNetGoOsiPrefs"
 #define PREFS_STYLE (WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN)
 #define MAX_ITEMS 160
-#define MAX_ROMS 16
 
 /* Layout, in 96-dpi units. */
 #define CW 560              /* client width */
@@ -43,14 +42,16 @@
 #define ROW 22
 #define HINT_IDLE "A key does one thing: giving it to a control takes it from the old one."
 
-enum { PG_MACHINE, PG_DISPLAY, PG_INPUT, PG_FUJINET, PG_ROMS, PG_COUNT };
+enum { PG_MACHINE, PG_DISPLAY, PG_INPUT, PG_FUJINET, PG_COUNT };
 
 enum {
-    IDC_TABS = 100, IDC_MACHINE, IDC_BIOS,
-    IDC_ASPECT, IDC_SMOOTH, IDC_AUDIO, IDC_VOLUME, IDC_GAMEPAD, IDC_RSTICK, IDC_PAD_LIST,
+    IDC_TABS = 100, IDC_MACHINE, IDC_RAM, IDC_CPU_FAST, IDC_BASIC_FIXED, IDC_HAS630, IDC_S1_DAC,
+    IDC_CARD, IDC_CARD_RAM, IDC_CARD_FLOPPY, IDC_BOOT_FUJI, IDC_ROMS,
+    IDC_AREA, IDC_PHOSPHOR, IDC_ASPECT, IDC_SMOOTH, IDC_AUDIO, IDC_VOLUME,
+    IDC_KEYMODE, IDC_GAMEPAD, IDC_PAD_LIST,
     IDC_PAD_PORT, IDC_CONTROLS, IDC_CLEAR, IDC_RESET_CONTROLS,
     IDC_FUJINET, IDC_EXTERNAL, IDC_EXT_ADDR, IDC_WEBUI,
-    IDC_IMPORT, IDC_IMPORT_FOLDER, IDC_PREFS_HELP, IDC_PREFS_CLOSE
+    IDC_PREFS_HELP, IDC_PREFS_CLOSE
 };
 
 #define IDT_PADS 1
@@ -58,7 +59,7 @@ enum {
 
 /* The Help contexts, by page. */
 static const char *const k_contexts[PG_COUNT] = {
-    "prefs/Machine", "prefs/Display", "prefs/Input", "prefs/FujiNet", "prefs/ROMs"
+    "prefs/Machine", "prefs/Display", "prefs/Input", "prefs/FujiNet"
 };
 
 typedef struct {
@@ -69,11 +70,12 @@ typedef struct {
 } item;
 
 static HWND g_win, g_tabs, g_close, g_help;
-static HWND g_machine_note, g_pad_list, g_pad_port, g_ext_addr;
-static HWND g_machine_combo, g_bios_combo, g_controls, g_hint, g_rom_path;
-static HWND g_rom_state[MAX_ROMS];
+static HWND g_pad_list, g_pad_port, g_ext_addr;
+static HWND g_machine_combo, g_controls, g_hint, g_roms;
 static item g_items[MAX_ITEMS];
-static int g_nitems, g_nroms;
+static int g_nitems;
+static int g_ctl_target[OSI_TARGET_COUNT];     /* the list's rows: valid targets only */
+static int g_nctl;
 static HFONT g_font, g_bold;
 static int g_dpi = 96;
 static osisession *g_session;
@@ -152,66 +154,105 @@ static void set_text(HWND h, const char *utf8)
     free(w);
 }
 
-static void to_backslashes(char *p)
-{
-    for (; *p; p++)
-        if (*p == '/') *p = '\\';
-}
-
 /* ---- the machine page ---------------------------------------------------------- */
 
 static int machine_selected(void)
 {
     const int sel = (int)SendMessageA(g_machine_combo, CB_GETCURSEL, 0, 0);
-    return sel >= 0 && sel < OSI_MACHINE_COUNT ? sel : OSI_MACHINE_OSI;
+    return sel >= 0 && sel < OSI_MACHINE_COUNT ? sel : OSI_MACHINE_C1P_SERIES2;
 }
 
-/* What the chosen machine is, and whether a real BIOS would run on it. */
+/* Options that belong to one series, and the card's, follow what is chosen. */
 static void refresh_machine(void)
 {
-    const int m = machine_selected();
-    char text[900];
-    int n;
-    n = snprintf(text, sizeof text, "%s", osi_machine_is_pal(m)
-                 ? "PAL: the F3850 at 2 MHz, 312 lines at 50 Hz."
-                 : "NTSC: the F3850 at 1.79 MHz, 264 lines at 60.5 Hz.");
-    if (m == OSI_MACHINE_VIDEOPLAY2)
-        n += snprintf(text + n, sizeof text - (size_t)n, " Its sound is half the level of the others, as in MAME.");
-    n += snprintf(text + n, sizeof text - (size_t)n, "\n\n");
-    if (osisession_have_bios(g_session, m))
-        snprintf(text + n, sizeof text - (size_t)n,
-                 "A real BIOS runs on this machine (Videocarts need one).");
-    else
-        snprintf(text + n, sizeof text - (size_t)n,
-                 "No real BIOS runs on this machine: CONFIG and the FujiNet apps use the app's own stand-in, "
-                 "and Videocarts need the BIOS (the ROMs tab imports it).");
-    set_text(g_machine_note, text);
+    const int series2 = machine_selected() == OSI_MACHINE_C1P_SERIES2;
+    const int card = SendDlgItemMessageA(g_win, IDC_CARD, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    EnableWindow(GetDlgItem(g_win, IDC_HAS630), series2);
+    EnableWindow(GetDlgItem(g_win, IDC_S1_DAC), !series2);
+    EnableWindow(GetDlgItem(g_win, IDC_CARD_RAM), card);
+    EnableWindow(GetDlgItem(g_win, IDC_CARD_FLOPPY), card);
+    EnableWindow(GetDlgItem(g_win, IDC_BOOT_FUJI), card);
 }
 
 static void build_machine(void)
 {
-    int y = 6, m, b;
+    static const wchar_t *const heads[4] = { L"ROM", L"File", L"Where", L"CRC" };
+    static const int widths[4] = { 220, 110, 100, 90 };
+    LVCOLUMNW col;
+    HWND c;
+    int y = 6, m, i;
+    const int half = (CW - 2 * M) / 2;
     heading(PG_MACHINE, "Machine", y); y += 22;
-    label(PG_MACHINE, "Applied by a power cycle when this window closes.", M, y, CW - 2 * M, 18); y += 28;
+    label(PG_MACHINE, "Applied by a power cycle when this window closes.", M, y, CW - 2 * M, 18); y += 26;
     label(PG_MACHINE, "Machine:", M, y + 3, 70, 18);
-    g_machine_combo = combo(PG_MACHINE, IDC_MACHINE, M + 76, y, 400);
+    g_machine_combo = combo(PG_MACHINE, IDC_MACHINE, M + 76, y, 320);
     for (m = 0; m < OSI_MACHINE_COUNT; m++)
         combo_add(g_machine_combo, osi_machine_name(m));
     {
-        const int cur = osisession_get_int(g_session, "machine", OSI_MACHINE_OSI);
+        const int cur = osisession_get_int(g_session, "machine", OSI_MACHINE_C1P_SERIES2);
         SendMessageA(g_machine_combo, CB_SETCURSEL, (WPARAM)(cur >= 0 && cur < OSI_MACHINE_COUNT ? cur : 0), 0);
     }
-    y += 34;
-    label(PG_MACHINE, "BIOS:", M, y + 3, 70, 18);
-    g_bios_combo = combo(PG_MACHINE, IDC_BIOS, M + 76, y, 400);
-    for (b = 0; b < OSI_BIOS_CHOICE_COUNT; b++)
-        combo_add(g_bios_combo, osi_bios_choice_name(b));
-    {
-        const int cur = osisession_get_int(g_session, "bios", OSI_BIOS_AUTO);
-        SendMessageA(g_bios_combo, CB_SETCURSEL, (WPARAM)(cur >= 0 && cur < OSI_BIOS_CHOICE_COUNT ? cur : 0), 0);
+    y += 30;
+    label(PG_MACHINE, "RAM:", M, y + 3, 70, 18);
+    c = combo(PG_MACHINE, IDC_RAM, M + 76, y, 100);
+    combo_add(c, "4 KB");
+    combo_add(c, "8 KB");
+    SendMessageA(c, CB_SETCURSEL, osisession_get_int(g_session, "ram_kb", 8) == 4 ? 0 : 1, 0);
+    y += 32;
+    checkbox(PG_MACHINE, IDC_CPU_FAST, "1.97 MHz speed-up", M, y, half - 6, osisession_get_int(g_session, "cpu_fast", 0));
+    checkbox(PG_MACHINE, IDC_CARD, "FujiNet card on J1", M + half, y, half, osisession_get_int(g_session, "card", 1));
+    y += 24;
+    checkbox(PG_MACHINE, IDC_BASIC_FIXED, "BASIC with the garbage-collection fix", M, y, half - 6,
+             osisession_get_int(g_session, "basic_fixed", 0));
+    checkbox(PG_MACHINE, IDC_CARD_RAM, "Card RAM, 24K", M + half, y, half, osisession_get_int(g_session, "card_ram", 1));
+    y += 24;
+    checkbox(PG_MACHINE, IDC_HAS630, "Model 630 colour/I/O expander", M, y, half - 6, osisession_get_int(g_session, "has630", 0));
+    checkbox(PG_MACHINE, IDC_CARD_FLOPPY, "Card floppy, drives A and B", M + half, y, half,
+             osisession_get_int(g_session, "card_floppy", 1));
+    y += 24;
+    checkbox(PG_MACHINE, IDC_S1_DAC, "Series I sound on the keyboard port", M, y, half - 6,
+             osisession_get_int(g_session, "series1_dac", 0));
+    checkbox(PG_MACHINE, IDC_BOOT_FUJI, "Boot FujiNet at power-on (answer D)", M + half, y, half,
+             osisession_get_int(g_session, "boot_fujinet", 0));
+    y += 32;
+    label(PG_MACHINE, "Built-in ROMs", M, y, CW - 2 * M, 18);
+    g_items[g_nitems - 1].bold = 1;
+    y += 20;
+    g_roms = add(WC_LISTVIEWW, NULL, LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_VSCROLL,
+                 PG_MACHINE, IDC_ROMS, M, y, CW - 2 * M, 150);
+    if (g_roms) {
+        SendMessageW(g_roms, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+        memset(&col, 0, sizeof col);
+        col.mask = LVCF_TEXT | LVCF_WIDTH;
+        for (i = 0; i < 4; i++) {
+            col.pszText = (wchar_t *)heads[i];
+            col.cx = widths[i];
+            SendMessageW(g_roms, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
+        }
+        for (i = 0; i < osisession_rom_item_count(); i++) {
+            const osi_rom_item *it = osisession_rom_item(i);
+            char texts[4][64];
+            LVITEMW lv;
+            int k;
+            snprintf(texts[0], sizeof texts[0], "%s", it->name);
+            snprintf(texts[1], sizeof texts[1], "%s", it->file);
+            snprintf(texts[2], sizeof texts[2], "%s", it->where);
+            snprintf(texts[3], sizeof texts[3], "%08X", (unsigned)it->crc);
+            memset(&lv, 0, sizeof lv);
+            lv.mask = LVIF_TEXT;
+            lv.iItem = i;
+            lv.pszText = L"";
+            SendMessageW(g_roms, LVM_INSERTITEMW, 0, (LPARAM)&lv);
+            for (k = 0; k < 4; k++) {
+                wchar_t w[64];
+                MultiByteToWideChar(CP_UTF8, 0, texts[k], -1, w, 64);
+                memset(&lv, 0, sizeof lv);
+                lv.iSubItem = k;
+                lv.pszText = w;
+                SendMessageW(g_roms, LVM_SETITEMTEXTW, (WPARAM)i, (LPARAM)&lv);
+            }
+        }
     }
-    y += 44;
-    g_machine_note = label(PG_MACHINE, "", M, y, CW - 2 * M, 96);
     refresh_machine();
 }
 
@@ -220,12 +261,26 @@ static void build_machine(void)
 static void build_display(void)
 {
     HWND c, t;
-    int y = 6;
+    int y = 6, i;
     heading(PG_DISPLAY, "Display and audio", y); y += 28;
-    label(PG_DISPLAY, "Aspect:", M, y + 3, 70, 18);
-    c = combo(PG_DISPLAY, IDC_ASPECT, M + 76, y, 240);
-    combo_add(c, "Television (4:3)");
-    combo_add(c, "Square pixels");
+    label(PG_DISPLAY, "Area:", M, y + 3, 80, 18);
+    c = combo(PG_DISPLAY, IDC_AREA, M + 86, y, 260);
+    for (i = 0; i < OSI_AREA_COUNT; i++)
+        combo_add(c, osi_area_name(i));
+    SendMessageA(c, CB_SETCURSEL, (WPARAM)osisession_get_int(g_session, "display_area", OSI_AREA_TV), 0);
+    label(PG_DISPLAY, "(power cycle)", M + 354, y + 3, 180, 18);
+    y += 34;
+    label(PG_DISPLAY, "Phosphor:", M, y + 3, 80, 18);
+    c = combo(PG_DISPLAY, IDC_PHOSPHOR, M + 86, y, 260);
+    for (i = 0; i < OSI_PHOSPHOR_COUNT; i++)
+        combo_add(c, osi_phosphor_name(i));
+    SendMessageA(c, CB_SETCURSEL, (WPARAM)osisession_get_int(g_session, "phosphor", OSI_PHOSPHOR_WHITE), 0);
+    label(PG_DISPLAY, "(power cycle; no 630 colour)", M + 354, y + 3, 180, 18);
+    y += 34;
+    label(PG_DISPLAY, "Shape:", M, y + 3, 80, 18);
+    c = combo(PG_DISPLAY, IDC_ASPECT, M + 86, y, 260);
+    combo_add(c, "TV shape");
+    combo_add(c, "Square dots");
     SendMessageA(c, CB_SETCURSEL, osisession_get_int(g_session, "aspect", 0) == 0 ? 0 : 1, 0);
     y += 38;
     checkbox(PG_DISPLAY, IDC_SMOOTH, "Smooth scaling (off: sharp pixels)", M, y, 320,
@@ -278,21 +333,26 @@ static void refresh_pad_list(void)
 /* Every control with its key and gamepad button. */
 static void fill_controls(void)
 {
-    int t;
+    int r;
     LVITEMW it;
     if (!g_controls) return;
     g_filling = 1;
     SendMessageW(g_controls, WM_SETREDRAW, FALSE, 0);
     if ((int)SendMessageW(g_controls, LVM_GETITEMCOUNT, 0, 0) == 0) {
+        int t;
+        g_nctl = 0;
+        for (t = 0; t < OSI_TARGET_COUNT; t++)
+            if (osi_target_valid(t)) g_ctl_target[g_nctl++] = t;
         memset(&it, 0, sizeof it);
         it.mask = LVIF_TEXT;
-        for (t = 0; t < OSI_TARGET_COUNT; t++) {
-            it.iItem = t;
+        for (r = 0; r < g_nctl; r++) {
+            it.iItem = r;
             it.pszText = L"";
             SendMessageW(g_controls, LVM_INSERTITEMW, 0, (LPARAM)&it);
         }
     }
-    for (t = 0; t < OSI_TARGET_COUNT; t++) {
+    for (r = 0; r < g_nctl; r++) {
+        const int t = g_ctl_target[r];
         const osi_binding b = osisession_binding_get(g_session, t);
         char key[48] = "";
         const char *texts[3];
@@ -307,7 +367,7 @@ static void fill_controls(void)
             memset(&it, 0, sizeof it);
             it.iSubItem = c;
             it.pszText = w;
-            SendMessageW(g_controls, LVM_SETITEMTEXTW, (WPARAM)t, (LPARAM)&it);
+            SendMessageW(g_controls, LVM_SETITEMTEXTW, (WPARAM)r, (LPARAM)&it);
         }
     }
     SendMessageW(g_controls, WM_SETREDRAW, TRUE, 0);
@@ -331,7 +391,7 @@ static void disarm(const char *hint)
 static void arm(int target)
 {
     char msg[200];
-    if (target < 0 || target >= OSI_TARGET_COUNT) return;
+    if (target < 0 || target >= OSI_TARGET_COUNT || !osi_target_valid(target)) return;
     g_armed = target;
     osisession_gamepad_capture_begin(g_session);
     SetTimer(g_win, IDT_CAPTURE, 50, NULL);
@@ -356,11 +416,17 @@ static void build_input(void)
     static const wchar_t *const heads[3] = { L"Control", L"Key", L"Gamepad" };
     static const int widths[3] = { 220, 150, 130 };
     heading(PG_INPUT, "Input", y); y += 24;
-    checkbox(PG_INPUT, IDC_GAMEPAD, "Enable gamepads (applied when this window closes)", M, y, 330,
-             osisession_get_int(g_session, "enable_gamepad", 1));
-    checkbox(PG_INPUT, IDC_RSTICK, "Right stick works the knob", M + 340, y, 190,
-             osisession_get_int(g_session, "right_stick", 1));
+    label(PG_INPUT, "Keys:", M, y + 3, 40, 18);
+    {
+        HWND k = combo(PG_INPUT, IDC_KEYMODE, M + 46, y, 200);
+        combo_add(k, "Typing: characters");
+        combo_add(k, "Positional: games");
+        SendMessageA(k, CB_SETCURSEL, osisession_key_mode(g_session) == OSI_KEYMODE_POSITIONAL ? 1 : 0, 0);
+    }
     y += 30;
+    checkbox(PG_INPUT, IDC_GAMEPAD, "Enable gamepads (applied when this window closes)", M, y, 400,
+             osisession_get_int(g_session, "enable_gamepad", 1));
+    y += 28;
     label(PG_INPUT, "Gamepads (select one, then choose its player):", M, y, CW - 2 * M, 18); y += 20;
     g_pad_list = add(L"LISTBOX", NULL, WS_VSCROLL | LBS_NOTIFY | WS_TABSTOP | WS_BORDER, PG_INPUT,
                      IDC_PAD_LIST, M, y, 400, 64);
@@ -375,7 +441,7 @@ static void build_input(void)
     button(PG_INPUT, IDC_RESET_CONTROLS, "Reset Controls", CW - M - 110, y - 2, 110);
     y += 30;
     g_controls = add(WC_LISTVIEWW, NULL, LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_TABSTOP | WS_BORDER |
-                                          WS_VSCROLL, PG_INPUT, IDC_CONTROLS, M, y, CW - 2 * M, 176);
+                                          WS_VSCROLL, PG_INPUT, IDC_CONTROLS, M, y, CW - 2 * M, 150);
     if (g_controls) {
         SendMessageW(g_controls, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
         memset(&col, 0, sizeof col);
@@ -386,7 +452,7 @@ static void build_input(void)
             SendMessageW(g_controls, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
         }
     }
-    y += 182;
+    y += 156;
     g_hint = add(L"STATIC", HINT_IDLE, SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, PG_INPUT, 0, M, y, CW - 2 * M, 18);
 }
 
@@ -409,7 +475,7 @@ static void build_fujinet(void)
             ES_AUTOHSCROLL | WS_TABSTOP | WS_BORDER, PG_FUJINET, IDC_EXT_ADDR, M + 76, y, 240, 24);
     g_ext_addr = e;
     if (e) {
-        SendMessageW(e, EM_SETCUEBANNER, FALSE, (LPARAM)L"127.0.0.1:11526");
+        SendMessageW(e, EM_SETCUEBANNER, FALSE, (LPARAM)L"127.0.0.1:11528");
         EnableWindow(e, osisession_get_int(g_session, "fujinet_external", 0) != 0);
     }
     label(PG_FUJINET, "host:port, or just a port", M + 326, y + 3, 200, 18);
@@ -420,51 +486,6 @@ static void build_fujinet(void)
         snprintf(line, sizeof line, "Web UI: %s", osisession_fujinet_webui_url(g_session));
     label(PG_FUJINET, line, M, y + 5, 360, 18);
     button(PG_FUJINET, IDC_WEBUI, "Open", CW - M - 100, y, 100);
-}
-
-/* ---- the ROMs page -------------------------------------------------------------- */
-
-static void refresh_roms(void)
-{
-    int i;
-    for (i = 0; i < g_nroms; i++)
-        if (g_rom_state[i])
-            set_text(g_rom_state[i], osisession_rom_item_available(g_session, i) ? "Imported" : "Not imported");
-}
-
-static void build_roms(void)
-{
-    int y = 6, i;
-    const char *last = NULL;
-    char path[1100];
-
-    label(PG_ROMS, "The Channel F BIOS is not part of the app. CONFIG and the FujiNet apps run on the app's own "
-                   "stand-in; Videocarts need the real BIOS: two 1 KB ROMs. Import your own dumps from files, "
-                   "a zip (MAME's osi.zip works) or a folder; they are recognised by size and checksum, "
-                   "whatever they are named. Kept in:",
-          M, y, CW - 2 * M, 70);
-    y += 74;
-    snprintf(path, sizeof path, "%s", osisession_roms_path(g_session));
-    to_backslashes(path);
-    g_rom_path = add(L"STATIC", path, SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, PG_ROMS, 0, M, y, CW - 2 * M, 18);
-    y += 28;
-    button(PG_ROMS, IDC_IMPORT, "Import...", M, y, 130);
-    button(PG_ROMS, IDC_IMPORT_FOLDER, "Import a Folder...", M + 138, y, 170);
-    y += 42;
-    g_nroms = osisession_rom_item_count();
-    if (g_nroms > MAX_ROMS) g_nroms = MAX_ROMS;
-    for (i = 0; i < g_nroms; i++) {
-        const osi_rom_item *it = osisession_rom_item(i);
-        if (!last || strcmp(last, it->group) != 0) {
-            if (last) y += 6;
-            heading(PG_ROMS, it->group, y);
-            y += 20;
-            last = it->group;
-        }
-        label(PG_ROMS, it->name, M + 14, y, CW - 2 * M - 14 - 110, 18);
-        g_rom_state[i] = add(L"STATIC", "", SS_RIGHT | SS_NOPREFIX, PG_ROMS, 0, CW - M - 110, y, 110, 18);
-        y += 20;
-    }
 }
 
 /* ---- layout ------------------------------------------------------------------------ */
@@ -497,6 +518,12 @@ static void layout(void)
         int c;
         for (c = 0; c < 3; c++)
             SendMessageW(g_controls, LVM_SETCOLUMNWIDTH, (WPARAM)c, S(widths[c]));
+    }
+    if (g_roms) {
+        static const int widths[4] = { 220, 110, 100, 90 };
+        int c;
+        for (c = 0; c < 4; c++)
+            SendMessageW(g_roms, LVM_SETCOLUMNWIDTH, (WPARAM)c, S(widths[c]));
     }
     MoveWindow(g_help, S(M), top + S(PAGE_H) + S(6), S(100), S(28), TRUE);
     MoveWindow(g_close, S(CW) - S(M) - S(100), top + S(PAGE_H) + S(6), S(100), S(28), TRUE);
@@ -546,20 +573,6 @@ static void open_web_ui(void)
     ShellExecuteA(g_win, "open", osisession_fujinet_webui_url(g_session), NULL, NULL, SW_SHOWNORMAL);
 }
 
-static void do_import(int folder)
-{
-    const int n = osi_import_bios(g_win, g_session, folder);
-    if (n < 0) return;
-    refresh_roms();
-    refresh_machine();
-    if (n > 0) {
-        /* a console that can run its BIOS now boots it at the power cycle
-         * this window ends with */
-        g_dirty = 1;
-        if (g_hooks.roms_changed) g_hooks.roms_changed();
-    }
-}
-
 /* The external address is saved, and only if it is one; an invalid one with
  * the option on keeps the window open and says so when interactive. */
 static int commit_address(int interactive)
@@ -578,7 +591,7 @@ static int commit_address(int interactive)
     if (SendDlgItemMessageA(g_win, IDC_EXTERNAL, BM_GETCHECK, 0, 0) == BST_CHECKED &&
         osisession_parse_hostport(addr, host, sizeof host, &port) != 0) {
         if (!interactive) return 1;
-        osi_message(g_win, "That is not an address:port.\n\nExample: 127.0.0.1:11526", "External FujiNet",
+        osi_message(g_win, "That is not an address:port.\n\nExample: 127.0.0.1:11528", "External FujiNet",
                    MB_ICONWARNING | MB_OK);
         TabCtrl_SetCurSel(g_tabs, PG_FUJINET);
         show_page(PG_FUJINET);
@@ -599,22 +612,46 @@ static void on_command(int id, int code)
     case IDC_MACHINE:
         if (code == CBN_SELCHANGE) {
             const int m = machine_selected();
-            if (osisession_get_int(g_session, "machine", OSI_MACHINE_OSI) != m) {
+            if (osisession_get_int(g_session, "machine", OSI_MACHINE_C1P_SERIES2) != m) {
                 osisession_set_int(g_session, "machine", m);
                 g_dirty = 1;
             }
             refresh_machine();
         }
         break;
-    case IDC_BIOS:
+    case IDC_RAM:
         if (code == CBN_SELCHANGE) {
-            const int b = (int)SendMessageA(g_bios_combo, CB_GETCURSEL, 0, 0);
-            if (b >= 0 && osisession_get_int(g_session, "bios", OSI_BIOS_AUTO) != b) {
-                osisession_set_int(g_session, "bios", b);
+            const int kb = SendDlgItemMessageA(g_win, IDC_RAM, CB_GETCURSEL, 0, 0) == 0 ? 4 : 8;
+            if (osisession_get_int(g_session, "ram_kb", 8) != kb) {
+                osisession_set_int(g_session, "ram_kb", kb);
                 g_dirty = 1;
             }
-            refresh_machine();
         }
+        break;
+    case IDC_CPU_FAST: setting_from_checkbox(id, "cpu_fast", 0); break;
+    case IDC_BASIC_FIXED: setting_from_checkbox(id, "basic_fixed", 0); break;
+    case IDC_HAS630: setting_from_checkbox(id, "has630", 0); break;
+    case IDC_S1_DAC: setting_from_checkbox(id, "series1_dac", 0); break;
+    case IDC_CARD: setting_from_checkbox(id, "card", 1); refresh_machine(); break;
+    case IDC_CARD_RAM: setting_from_checkbox(id, "card_ram", 1); break;
+    case IDC_CARD_FLOPPY: setting_from_checkbox(id, "card_floppy", 1); break;
+    case IDC_BOOT_FUJI: setting_from_checkbox(id, "boot_fujinet", 0); break;
+    case IDC_AREA:
+    case IDC_PHOSPHOR:
+        if (code == CBN_SELCHANGE) {
+            const char *key = id == IDC_AREA ? "display_area" : "phosphor";
+            const int v = (int)SendDlgItemMessageA(g_win, id, CB_GETCURSEL, 0, 0);
+            if (v >= 0 && osisession_get_int(g_session, key, 0) != v) {
+                osisession_set_int(g_session, key, v);
+                g_dirty = 1;
+            }
+        }
+        break;
+    case IDC_KEYMODE:
+        if (code == CBN_SELCHANGE)
+            osisession_set_key_mode(g_session,
+                SendDlgItemMessageA(g_win, IDC_KEYMODE, CB_GETCURSEL, 0, 0) == 1 ? OSI_KEYMODE_POSITIONAL
+                                                                                 : OSI_KEYMODE_TYPING);
         break;
     case IDC_ASPECT:
         if (code == CBN_SELCHANGE) {
@@ -630,12 +667,6 @@ static void on_command(int id, int code)
         break;
     case IDC_AUDIO: setting_from_checkbox(id, "enable_audio", 1); break;
     case IDC_GAMEPAD: setting_from_checkbox(id, "enable_gamepad", 1); break;
-    case IDC_RSTICK: {
-        const int on = SendDlgItemMessageA(g_win, IDC_RSTICK, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        osisession_set_int(g_session, "right_stick", on);
-        osisession_set_right_stick(g_session, on);
-        break;
-    }
     case IDC_PAD_LIST:
         if (code == LBN_SELCHANGE) {
             const int sel = (int)SendMessageA(g_pad_list, LB_GETCURSEL, 0, 0);
@@ -653,8 +684,9 @@ static void on_command(int id, int code)
         }
         break;
     case IDC_CLEAR: {
-        const int t = (int)SendMessageW(g_controls, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
-        if (t >= 0 && t < OSI_TARGET_COUNT) {
+        const int row = (int)SendMessageW(g_controls, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+        const int t = row >= 0 && row < g_nctl ? g_ctl_target[row] : -1;
+        if (t >= 0) {
             char msg[200];
             osisession_binding_set_key(g_session, t, 0, NULL, 0);
             osisession_binding_set_button(g_session, t, OSI_PAD_BTN_NONE, NULL, 0);
@@ -675,8 +707,6 @@ static void on_command(int id, int code)
         EnableWindow(g_ext_addr, SendDlgItemMessageA(g_win, IDC_EXTERNAL, BM_GETCHECK, 0, 0) == BST_CHECKED);
         break;
     case IDC_WEBUI: open_web_ui(); break;
-    case IDC_IMPORT: do_import(0); break;
-    case IDC_IMPORT_FOLDER: do_import(1); break;
     case IDC_PREFS_HELP: osi_help_for(g_win); break;
     default: break;
     }
@@ -703,12 +733,15 @@ static LRESULT CALLBACK prefs_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (h->hwndFrom == g_controls && !g_filling) {
             if (h->code == (UINT)NM_CLICK || h->code == (UINT)NM_DBLCLK) {
                 const NMITEMACTIVATE *ia = (const NMITEMACTIVATE *)lp;
-                arm(ia->iItem);
+                arm(ia->iItem >= 0 && ia->iItem < g_nctl ? g_ctl_target[ia->iItem] : -1);
                 return 0;
             }
             if (h->code == (UINT)NM_RETURN ||
                 (h->code == (UINT)LVN_KEYDOWN && ((const NMLVKEYDOWN *)lp)->wVKey == VK_RETURN)) {
-                arm((int)SendMessageW(g_controls, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED));
+                {
+                    const int row = (int)SendMessageW(g_controls, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+                    arm(row >= 0 && row < g_nctl ? g_ctl_target[row] : -1);
+                }
                 return 0;
             }
         }
@@ -755,10 +788,9 @@ static LRESULT CALLBACK prefs_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_armed >= 0) osisession_gamepad_capture_cancel(g_session);
         g_armed = -1;
         g_win = NULL;
-        g_tabs = g_close = g_help = g_pad_list = g_pad_port = g_ext_addr = g_machine_combo = g_machine_note = NULL;
-        g_bios_combo = g_controls = g_hint = g_rom_path = NULL;
-        memset(g_rom_state, 0, sizeof g_rom_state);
-        g_nitems = g_nroms = 0;
+        g_tabs = g_close = g_help = g_pad_list = g_pad_port = g_ext_addr = g_machine_combo = NULL;
+        g_controls = g_hint = g_roms = NULL;
+        g_nitems = g_nctl = 0;
         g_dirty = 0;
         if (g_font) DeleteObject(g_font);
         if (g_bold) DeleteObject(g_bold);
@@ -775,7 +807,7 @@ static LRESULT CALLBACK prefs_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 void osi_prefs_show(HWND parent, osisession *session, const osi_prefs_hooks *hooks)
 {
     static int registered;
-    static const char *const names[PG_COUNT] = { "Machine", "Display && Audio", "Input", "FujiNet", "ROMs" };
+    static const char *const names[PG_COUNT] = { "Machine", "Display && Audio", "Input", "FujiNet" };
     HINSTANCE inst = GetModuleHandleA(NULL);
     INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_TAB_CLASSES | ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES };
     int i;
@@ -800,7 +832,7 @@ void osi_prefs_show(HWND parent, osisession *session, const osi_prefs_hooks *hoo
         registered = RegisterClassExW(&wc) != 0;
     }
     g_dpi = osi_window_dpi(parent);
-    g_nitems = g_nroms = 0;
+    g_nitems = g_nctl = 0;
     g_dirty = 0;
     g_armed = -1;
     g_win = CreateWindowExW(WS_EX_CONTROLPARENT, L"" PREFS_CLASS, L"Preferences", PREFS_STYLE,
@@ -822,7 +854,6 @@ void osi_prefs_show(HWND parent, osisession *session, const osi_prefs_hooks *hoo
     build_display();
     build_input();
     build_fujinet();
-    build_roms();
     g_help = CreateWindowExW(0, L"BUTTON", L"Help", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                              0, 0, 10, 10, g_win, (HMENU)(INT_PTR)IDC_PREFS_HELP, inst, NULL);
     g_close = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
@@ -834,7 +865,6 @@ void osi_prefs_show(HWND parent, osisession *session, const osi_prefs_hooks *hoo
     make_fonts();
     refresh_pad_list();
     fill_controls();
-    refresh_roms();
     TabCtrl_SetCurSel(g_tabs, PG_MACHINE);
     show_page(PG_MACHINE);
     layout();
@@ -853,13 +883,6 @@ void osi_prefs_abandon(void)
 void osi_prefs_gamepads_changed(void)
 {
     if (g_win) refresh_pad_list();
-}
-
-void osi_prefs_roms_changed(void)
-{
-    if (!g_win) return;
-    refresh_roms();
-    refresh_machine();
 }
 
 /* Keys while a control waits for one: the next key is the binding (Escape

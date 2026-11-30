@@ -186,11 +186,12 @@ VideoTab::VideoTab(osidebug *debugger, QWidget *parent) : QWidget(parent)
     m_view = new QComboBox;
     for (int i = 0; i < OSIVID_V_COUNT; ++i) m_view->addItem(QString::fromUtf8(osivid_view_name(i)));
     m_view->setToolTip(QStringLiteral(
-        "Display: the last finished frame, as the TV showed it.\n"
-        "Decoded: the whole 128 x 64 video RAM, each row in its own palette; hatched outside the visible area.\n"
-        "Beam: what a CRT shows: rows the beam has passed from the VRAM as it was, the rest last frame's, dimmed.\n"
-        "Values: the raw 0-3 of each cell, palette-free.\n"
-        "Live: the video RAM as it is now, drawn like Display."));
+        "Display: the visible area of the last finished frame, as the TV showed it.\n"
+        "Raster: the whole 512 x 256 the board scans, the visible area outlined.\n"
+        "Beam: the raster as the beam draws it: lines it has passed this frame, the rest last frame's, dimmed.\n"
+        "Cells: the screen memory as character codes.\n"
+        "Colours: the 630's colour memory as swatches.\n"
+        "Charset: the 256 glyphs."));
     m_zoom = new QComboBox;
     int zoomCount = 0;
     const int *zooms = osivid_zooms(&zoomCount);
@@ -201,7 +202,7 @@ VideoTab::VideoTab(osidebug *debugger, QWidget *parent) : QWidget(parent)
     bar->addWidget(new QLabel(QStringLiteral("Zoom")));
     bar->addWidget(m_zoom);
     m_breakBtn = new QPushButton(QStringLiteral("Break on writes"));
-    m_breakBtn->setToolTip(QStringLiteral("A VRAM write breakpoint on the inspected cell"));
+    m_breakBtn->setToolTip(QStringLiteral("A write breakpoint on the inspected cell's screen (and colour) address"));
     bar->addWidget(m_breakBtn);
     bar->addStretch(1);
     root->addLayout(bar);
@@ -266,19 +267,19 @@ VideoTab::VideoTab(osidebug *debugger, QWidget *parent) : QWidget(parent)
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidget(w);
-        m_sections->addTab(scroll, QString::fromUtf8(osivid_section_name(OSIVID_S_PIXEL)));
+        m_sections->addTab(scroll, QString::fromUtf8(osivid_section_name(OSIVID_S_CELL)));
     }
     m_regs = makeTable({ QStringLiteral("Name"), QStringLiteral("Value"), QStringLiteral("Meaning"),
                          QStringLiteral("Last write") });
     m_sections->addTab(m_regs, QString::fromUtf8(osivid_section_name(OSIVID_S_REGISTERS)));
-    m_swatches = makeTable({ QString(), QStringLiteral("Palette"), QStringLiteral("Value"), QStringLiteral("Colour"),
-                             QStringLiteral("RGB"), QStringLiteral("Rows"), QStringLiteral("Cells") });
+    m_swatches = makeTable({ QString(), QStringLiteral("Nibble"), QStringLiteral("Colour"), QStringLiteral("Foreground"),
+                             QStringLiteral("Background"), QStringLiteral("Cells") });
     m_swatches->verticalHeader()->setDefaultSectionSize(26);
     m_sections->addTab(m_swatches, QString::fromUtf8(osivid_section_name(OSIVID_S_COLOURS)));
-    m_lines = makeTable({ QStringLiteral("Row"), QStringLiteral("Line"), QString(), QStringLiteral("Palette"),
-                          QStringLiteral("Writes"), QStringLiteral("Palette writes"), QStringLiteral("Last writer"),
+    m_lines = makeTable({ QStringLiteral("Row"), QStringLiteral("Line"), QStringLiteral("Address"),
+                          QStringLiteral("Text"), QStringLiteral("Writes"), QStringLiteral("Last writer"),
                           QStringLiteral("Beam") });
-    m_sections->addTab(m_lines, QString::fromUtf8(osivid_section_name(OSIVID_S_LINES)));
+    m_sections->addTab(m_lines, QString::fromUtf8(osivid_section_name(OSIVID_S_ROWS)));
     {
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
@@ -286,7 +287,7 @@ VideoTab::VideoTab(osidebug *debugger, QWidget *parent) : QWidget(parent)
         const struct { const char *label, *tip; } kinds[5] = {
             { "This frame", "Only the writes of the frame being drawn" },
             { "Changes only", "Only writes that changed the cell" },
-            { "Palette columns", "Only columns 125-127, the row palettes" },
+            { "Colour memory", "Only writes to the 630's colour memory" },
             { "Inspected cell", "Only the cell under the pointer or pinned" },
             { "Inspected row", "Only the row of that cell" },
         };
@@ -396,7 +397,7 @@ void VideoTab::note(const QString &text)
 void VideoTab::breakOnPixel()
 {
     const osivid_pixel *pixel = osivid_tab_pixel(m_tab);
-    const int id = osivid_tab_break_on_pixel(m_tab);
+    const int id = osivid_tab_break_on_cell(m_tab);
     if (id >= 0 && pixel && pixel->valid)
         note(QStringLiteral("Break on writes to row %1 col %2 (see Breakpoints)").arg(pixel->row).arg(pixel->col));
     else if (id >= 0)
@@ -439,7 +440,7 @@ void VideoTab::fillRegs()
     m_regs->verticalScrollBar()->setValue(vpos);
 }
 
-/* The four palettes of four colours, each with a swatch; the one the inspected
+/* The 630's sixteen cell colours, each with a swatch; the one the inspected
  * cell uses is marked. */
 void VideoTab::fillColours()
 {
@@ -453,29 +454,28 @@ void VideoTab::fillColours()
             colour = new QTableWidgetItem;
             m_swatches->setItem(i, 0, colour);
         }
-        colour->setBackground(QBrush(QColor::fromRgb(swatches[i].rgb & 0xFFFFFF)));
-        setCell(m_swatches, i, 1, QStringLiteral("%1 %2").arg(swatches[i].palette).arg(QString::fromUtf8(swatches[i].palette_name)), inspected);
-        setCell(m_swatches, i, 2, QString::number(swatches[i].value), inspected);
-        setCell(m_swatches, i, 3, QString::fromUtf8(swatches[i].name), inspected);
-        setCell(m_swatches, i, 4, QStringLiteral("#") + hex(swatches[i].rgb & 0xFFFFFF, 6), inspected);
-        setCell(m_swatches, i, 5, QString::number(swatches[i].rows), inspected);
-        setCell(m_swatches, i, 6, QString::number(swatches[i].cells), inspected);
+        colour->setBackground(QBrush(QColor::fromRgb(swatches[i].fg & 0xFFFFFF)));
+        setCell(m_swatches, i, 1, QString::number(swatches[i].nibble), inspected);
+        setCell(m_swatches, i, 2, QString::fromUtf8(swatches[i].name), inspected);
+        setCell(m_swatches, i, 3, QStringLiteral("#") + hex(swatches[i].fg & 0xFFFFFF, 6), inspected);
+        setCell(m_swatches, i, 4, QStringLiteral("#") + hex(swatches[i].bg & 0xFFFFFF, 6), inspected);
+        setCell(m_swatches, i, 5, QString::number(swatches[i].cells), inspected);
     }
     m_swatches->resizeColumnsToContents();
     m_swatches->setColumnWidth(0, 28);
 }
 
-/* The 64 rows of the video RAM: the palette each uses, its writes this frame
- * and the last writer; a row written this frame or under the beam is marked. */
+/* The character rows of the current mode: the raster line each starts at, its
+ * first cell's address, its characters, its writes this frame and the last
+ * writer; a row written this frame or under the beam is marked. */
 void VideoTab::fillLines()
 {
-    const osivid_line_row *rows;
-    const int n = osivid_tab_lines(m_tab, &rows);
+    const osivid_row *rows;
+    const int n = osivid_tab_rows(m_tab, &rows);
     QString sig = QString::number(n);
     for (int i = 0; i < n; ++i)
-        sig += QStringLiteral("|%1:%2:%3:%4:%5:%6:%7:%8").arg(rows[i].row).arg(rows[i].palette).arg(rows[i].writes)
-                   .arg(rows[i].pal_writes).arg(rows[i].last_pc).arg(rows[i].last_col).arg(rows[i].last_frame)
-                   .arg(rows[i].beam);
+        sig += QStringLiteral("|%1:%2:%3:%4:%5:%6:%7").arg(rows[i].row).arg(rows[i].writes).arg(rows[i].last_pc)
+                   .arg(rows[i].last_col).arg(rows[i].last_frame).arg(rows[i].beam).arg(QString::fromLatin1(rows[i].text));
     if (sig == m_linesSig) return;
     m_linesSig = sig;
     const int vpos = m_lines->verticalScrollBar()->value();
@@ -484,23 +484,16 @@ void VideoTab::fillLines()
         const bool hot = rows[i].writes > 0 || rows[i].beam;
         setCell(m_lines, i, 0, QString::number(rows[i].row) + (rows[i].visible ? QString() : QStringLiteral(" (hidden)")), hot);
         setCell(m_lines, i, 1, QString::number(rows[i].scanline), hot);
-        auto *back = m_lines->item(i, 2);
-        if (!back) {
-            back = new QTableWidgetItem;
-            m_lines->setItem(i, 2, back);
-        }
-        back->setBackground(QBrush(QColor::fromRgb(rows[i].background & 0xFFFFFF)));
-        setCell(m_lines, i, 3, QStringLiteral("%1 %2").arg(rows[i].palette).arg(QString::fromUtf8(rows[i].palette_name)), hot);
+        setCell(m_lines, i, 2, QStringLiteral("$") + hex(rows[i].addr, 4), hot);
+        setCell(m_lines, i, 3, QString::fromUtf8(rows[i].text), hot);
         setCell(m_lines, i, 4, QString::number(rows[i].writes), hot);
-        setCell(m_lines, i, 5, QString::number(rows[i].pal_writes), hot);
-        setCell(m_lines, i, 6, rows[i].last_pc >= 0 ? QStringLiteral("pc $%1 col %2 frame %3")
+        setCell(m_lines, i, 5, rows[i].last_pc >= 0 ? QStringLiteral("pc $%1 col %2 frame %3")
                                                            .arg(hex((unsigned)rows[i].last_pc, 4)).arg(rows[i].last_col)
                                                            .arg(rows[i].last_frame)
                                                      : QStringLiteral("-"), hot);
-        setCell(m_lines, i, 7, rows[i].beam ? QStringLiteral("<") : QString(), hot);
+        setCell(m_lines, i, 6, rows[i].beam ? QStringLiteral("<") : QString(), hot);
     }
     m_lines->resizeColumnsToContents();
-    m_lines->setColumnWidth(2, 28);
     m_lines->verticalScrollBar()->setValue(vpos);
 }
 
@@ -509,16 +502,16 @@ void VideoTab::applyWriteFilter()
     osivid_write_filter filter = {};
     filter.this_frame = m_filter[0]->isChecked();
     filter.changes_only = m_filter[1]->isChecked();
-    filter.palette_cols = m_filter[2]->isChecked();
+    filter.colour_only = m_filter[2]->isChecked();
     filter.inspected_cell = m_filter[3]->isChecked();
     filter.inspected_row = m_filter[4]->isChecked();
     osivid_tab_set_write_filter(m_tab, &filter);
 }
 
-/* The logged VRAM writes through the filter, newest last. */
+/* The logged screen writes through the filter, newest last. */
 void VideoTab::fillWrites()
 {
-    const osidebug_vram_write *writes;
+    const osidebug_screen_write *writes;
     const int n = osivid_tab_writes(m_tab, &writes);
     QString text;
     char line[160];
@@ -527,7 +520,7 @@ void VideoTab::fillWrites()
         text += QString::fromUtf8(line);
         text += QLatin1Char('\n');
     }
-    if (n == 0) text = QStringLiteral("(no VRAM writes logged through this filter)");
+    if (n == 0) text = QStringLiteral("(no screen writes logged through this filter)");
     if (text == m_writesSig) return;
     m_writesSig = text;
     QScrollBar *bar = m_writesText->verticalScrollBar();
@@ -560,7 +553,7 @@ void VideoTab::refreshView(unsigned what)
         switch (m_sections->currentIndex()) {
         case OSIVID_S_REGISTERS: fillRegs(); break;
         case OSIVID_S_COLOURS: fillColours(); break;
-        case OSIVID_S_LINES: fillLines(); break;
+        case OSIVID_S_ROWS: fillLines(); break;
         case OSIVID_S_WRITES: fillWrites(); break;
         case OSIVID_S_TIMING: fillTiming(); break;
         default: break;

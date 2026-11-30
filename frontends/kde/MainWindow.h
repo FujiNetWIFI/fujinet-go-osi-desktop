@@ -18,6 +18,7 @@ class QAction;
 class QBoxLayout;
 class QFrame;
 class QPushButton;
+class QMenu;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -25,10 +26,10 @@ public:
     explicit MainWindow(osisession *session, QWidget *parent = nullptr);
 
     /* Starts the session with the saved settings: FujiNet first, then the
-     * machine. A start that fails for want of the BIOS offers the import. */
+     * machine. */
     void start();
-    /* A dropped (or command-line) file: a BIOS is imported, a cartridge is
-     * opened, anything else is copied to FujiNet's SD folder. */
+    /* A dropped (or command-line) file: a disk image goes to the SD folder, a
+     * cassette file plays, anything else is copied to FujiNet's SD folder. */
     void loadMedia(const QString &path);
     /* A second launch hands over to this window: raise it, and open what it
      * was asked to. */
@@ -53,10 +54,15 @@ private:
     void pollGamepads();
     void toast(const QString &text);
     void placeToast();
+    void sendKey(QKeyEvent *e, bool down);
 
-    void openCart(const QString &path);
     void importToSd();
     void openSdFolder();
+    void playTape();
+    void saveTape();
+    void copyScreenText();
+    void pasteText();
+    void setKeyMode(int mode);
     void toggleControllers();
     void useSoftwareDisplay();
     void applyPicture();
@@ -65,29 +71,22 @@ private:
     void showAbout();
     void openAtLaunch();
 
-    /* the BIOS */
-    void importRoms(bool folder, const QString &path = QString());
-    bool importAndApply(bool folder, const QString &path, std::function<void()> retry);
-    void checkNeedsBios(bool force);
-    void needsBiosAlert(const QString &title, const QString &why, std::function<void()> retry,
-                        std::function<void()> fallback);
-
     osisession *m_session;
     DisplayView *m_display = nullptr;
     QBoxLayout *m_stack = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_dot = nullptr;
+    QLabel *m_lock = nullptr, *m_mode = nullptr, *m_tape = nullptr, *m_paste = nullptr;
     QLabel *m_toast = nullptr;
     QTimer m_toastTimer;
     QTimer m_tick;
     int m_ticks = 0;
-    QAction *m_tvAction = nullptr;
-    QAction *m_smoothAction = nullptr;
     QAction *m_pauseAction = nullptr;
-    /* the Machine menu's console control, labelled with its bound key */
-    QAction *m_resetAction = nullptr;
+    QAction *m_lockAction = nullptr;
+    QAction *m_typingAction = nullptr, *m_positionalAction = nullptr;
+    QAction *m_breakAction = nullptr;
+    QAction *m_cancelPasteAction = nullptr;
+    QAction *m_recordAction = nullptr, *m_stopAction = nullptr, *m_saveTapeAction = nullptr;
     unsigned m_padGen = 0;
     bool m_sysactDown[OSI_SYSACT_COUNT] = {};
-    bool m_needsBiosShown = false;
-    bool m_alertOpen = false;
 };

@@ -40,7 +40,7 @@ private:
     osisession *m_session;
     FrameFeed *m_feed;
     QImage m_image;            /* Format_RGB32 with alpha forced on */
-    QImage m_scratch;          /* FB_WIDTH x FB_HEIGHT, filled by copy_frame */
+    QImage m_scratch;          /* the frame's size, filled by copy_frame */
     uint64_t m_serial = 0;
     bool m_haveFrame = false;
     double m_aspect = 4.0 / 3.0;

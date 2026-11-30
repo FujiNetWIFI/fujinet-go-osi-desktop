@@ -42,8 +42,8 @@ typedef int sock_t;
 
 #define REDIAL_MS 1000
 
-static char s_host[256];
-static char s_port[16];
+static char s_dial_host[256];
+static char s_dial_port[16];
 static _Atomic(sock_t) s_fd = BAD_SOCK;
 static atomic_bool s_run;
 static pthread_t s_dialler;
@@ -114,7 +114,7 @@ static sock_t dial(void)
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(s_host, s_port, &hints, &found) != 0)
+    if (getaddrinfo(s_dial_host, s_dial_port, &hints, &found) != 0)
         return BAD_SOCK;
     for (struct addrinfo *ai = found; ai; ai = ai->ai_next)
     {
@@ -179,22 +179,22 @@ int boiplink_start(const char *hostport)
     const char *colon = hostport ? strrchr(hostport, ':') : NULL;
     if (!hostport || !*hostport)
     {
-        snprintf(s_host, sizeof s_host, "127.0.0.1");
-        snprintf(s_port, sizeof s_port, "11528");
+        snprintf(s_dial_host, sizeof s_dial_host, "127.0.0.1");
+        snprintf(s_dial_port, sizeof s_dial_port, "11528");
     }
     else if (!colon)
     {
-        snprintf(s_host, sizeof s_host, "127.0.0.1");
-        snprintf(s_port, sizeof s_port, "%s", hostport);
+        snprintf(s_dial_host, sizeof s_dial_host, "127.0.0.1");
+        snprintf(s_dial_port, sizeof s_dial_port, "%s", hostport);
     }
     else
     {
         size_t n = (size_t)(colon - hostport);
-        if (n == 0 || n >= sizeof s_host || !colon[1])
+        if (n == 0 || n >= sizeof s_dial_host || !colon[1])
             return -1;
-        memcpy(s_host, hostport, n);
-        s_host[n] = '\0';
-        snprintf(s_port, sizeof s_port, "%s", colon + 1);
+        memcpy(s_dial_host, hostport, n);
+        s_dial_host[n] = '\0';
+        snprintf(s_dial_port, sizeof s_dial_port, "%s", colon + 1);
     }
     atomic_store(&s_run, true);
     if (pthread_create(&s_dialler, NULL, dialler, NULL) != 0)

@@ -2,7 +2,7 @@
  * Where the picture goes inside the display, shared by the GPU and the
  * software display.
  *
- * The frame is 204 x 232 (102 x 58 cells, 2 x 4 pixels each). A television
+ * The frame is 384 x 192, 512 x 224 or 512 x 256. A television
  * shows it across 4:3; square pixels show the raw buffer (PAL's rows are taller
  * still). osisession_display_aspect gives the shape for the machine and the
  * "aspect" setting, and the display is told it with setAspect.

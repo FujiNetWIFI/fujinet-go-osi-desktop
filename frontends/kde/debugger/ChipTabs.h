@@ -1,9 +1,9 @@
 /*
- * The debugger's chip tabs: Sound (the beeper's mode, level and the
- * sound-mode timeline) and Cart & I/O (the Videocart or the FujiNet
- * cartridge's state, its status page, mailbox and events and the memory map;
- * the hand controllers' and the panel's contacts, the ports raw, complemented
- * and decoded, a 2102 cartridge's RAM latch and the I/O log).
+ * The debugger's chip tabs: Sound (the DAC, the 630's tone and the sound
+ * writes) and Card & I/O (the keyboard's 8 x 8 matrix with the row select, the
+ * $D800 control register, the cassette ACIA, the FujiNet card's RAM blocks,
+ * NVRAM and DIP switches, the floppy's PIA/ACIA, drives and index, the pipe,
+ * the memory map and the I/O event log).
  *
  * Each is refreshed by the debugger window while it shows.
  *
@@ -16,7 +16,7 @@
 
 #include "osidebug.h"
 
-class ContactsWidget;
+class KeyMatrixWidget;
 class LevelMeter;
 class QLabel;
 class QPlainTextEdit;
@@ -30,25 +30,21 @@ private:
     osidebug *m_dbg;
     QLabel *m_sound = nullptr;
     LevelMeter *m_meter = nullptr;
-    QPlainTextEdit *m_modes = nullptr;
+    QPlainTextEdit *m_writes = nullptr;
 };
 
-class CartIoTab : public QWidget {
+class CardIoTab : public QWidget {
 public:
-    explicit CartIoTab(osidebug *debugger, QWidget *parent = nullptr);
+    explicit CardIoTab(osidebug *debugger, QWidget *parent = nullptr);
     void refresh();
 
 private:
-    void refreshCart();
     void refreshIo();
+    void refreshCard();
 
     osidebug *m_dbg;
-    ContactsWidget *m_pad[2] = {};
-    ContactsWidget *m_panel = nullptr;
-    QLabel *m_ports = nullptr;
-    QLabel *m_ram = nullptr;
-    QPlainTextEdit *m_log = nullptr;
+    KeyMatrixWidget *m_matrix = nullptr;
+    QLabel *m_regs = nullptr;
     QPlainTextEdit *m_text = nullptr;
-    QPlainTextEdit *m_mailbox = nullptr;
-    QPlainTextEdit *m_events = nullptr;
+    QPlainTextEdit *m_log = nullptr;
 };

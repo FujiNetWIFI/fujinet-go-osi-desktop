@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=FujiNet Go OSI (KDE)
-GenericName=Fairchild Channel F Emulator
-Comment=Fairchild Channel F with a built-in FujiNet cartridge
+GenericName=Ohio Scientific Challenger 1P Emulator
+Comment=Ohio Scientific Challenger 1P with a FujiNet card
 Exec=fujinet-go-osi-kde %f
 Icon=online.fujinet.go.osi.kde
 Terminal=false
 Categories=Game;Emulator;
-Keywords=Fairchild;Channel F;Videocart;F8;FujiNet;emulator;retro;
+Keywords=Ohio Scientific;Challenger 1P;C1P;OSI;6502;FujiNet;emulator;retro;
 StartupNotify=true

@@ -23,16 +23,16 @@
 #define PIC_CLASS L"FujiNetGoOsiVideoPic"
 #define COL_CLASS L"FujiNetGoOsiVideoColours"
 
-#define ACCENT RGB(0xF2, 0xC3, 0x00)      /* the Channel F yellow (OSISESSION_ACCENT_RGB) */
+#define ACCENT RGB(0xCD, 0xC5, 0xBA)      /* the C1P putty (OSISESSION_ACCENT_RGB) */
 #define ACCENT_INK RGB(0x14, 0x14, 0x14)  /* the dark ink: text on the yellow, outlines */
 #define MAX_OVERLAYS 16
-#define PAL_COLS 4          /* values per palette */
-#define PAL_ROWS 4          /* palettes */
+#define PAL_COLS 4          /* swatches a row */
+#define PAL_ROWS 4          /* rows: the 630's 16 cell colours */
 
 enum {
     IDV_VIEW = 3000, IDV_ZOOM, IDV_BREAK, IDV_STATUS, IDV_NOTE, IDV_SEC, IDV_PIXEL, IDV_UNPIN,
-    IDV_REGS, IDV_LINES, IDV_BEAM, IDV_TIMING, IDV_PIC, IDV_COLS, IDV_LABEL_VIEW, IDV_LABEL_ZOOM,
-    IDV_WR_FRAME, IDV_WR_CHANGES, IDV_WR_PALCOLS, IDV_WR_CELL, IDV_WR_ROW, IDV_WR_CLEAR, IDV_WR_COUNT, IDV_WR_LIST,
+    IDV_REGS, IDV_ROWS, IDV_BEAM, IDV_TIMING, IDV_PIC, IDV_COLS, IDV_LABEL_VIEW, IDV_LABEL_ZOOM,
+    IDV_WR_FRAME, IDV_WR_CHANGES, IDV_WR_COLOUR, IDV_WR_CELL, IDV_WR_ROW, IDV_WR_CLEAR, IDV_WR_COUNT, IDV_WR_LIST,
     IDV_OV0 = 3200
 };
 
@@ -52,7 +52,8 @@ typedef struct {
     int nov;
     HWND label_view, label_zoom;
     HWND pixel, unpin, regs, lines, cols, beam, timing;
-    HWND wr_frame, wr_changes, wr_palcols, wr_cell, wr_row, wr_clear, wr_count, wr_list;
+    HWND wr_frame, wr_changes, wr_colour, wr_cell, wr_row, wr_clear, wr_count, wr_list;
+    osidebug *engine;
     uint64_t wr_sig;
     int wr_have_sig;
     HFONT ui, mono;
@@ -171,7 +172,7 @@ static void pic_paint(vidwin *v, HWND h)
         marks = osivid_tab_marks(v->tab, hover, pin);
         oldbr = SelectObject(mem, GetStockObject(NULL_BRUSH));
         pen_h = CreatePen(PS_SOLID, 1, RGB(255, 255, 255));
-        pen_p = CreatePen(PS_SOLID, 2, RGB(255, 217, 26));
+        pen_p = CreatePen(PS_SOLID, 2, ACCENT);
         pen_k = CreatePen(PS_SOLID, 1, RGB(0, 0, 0));
         if (marks & 1) {            /* hover: a white box just outside the pixel, over a dark one */
             oldpen = SelectObject(mem, pen_k);
@@ -182,7 +183,7 @@ static void pic_paint(vidwin *v, HWND h)
                       hover[1] - v->scroll_y + hover[3] + 1);
             SelectObject(mem, oldpen);
         }
-        if (marks & 2) {            /* pin: a thick yellow box */
+        if (marks & 2) {            /* pin: a thick accent box */
             oldpen = SelectObject(mem, pen_k);
             Rectangle(mem, pin[0] - v->scroll_x - 3, pin[1] - v->scroll_y - 3, pin[0] - v->scroll_x + pin[2] + 3,
                       pin[1] - v->scroll_y + pin[3] + 3);
@@ -208,7 +209,7 @@ static void update_pixel(vidwin *v)
 {
     const osivid_pixel *p = osivid_tab_pixel(v->tab);
     set_text(v->pixel, p && p->text[0] ? p->text
-                                       : "Move over the picture to inspect a pixel.\n"
+                                       : "Move over the picture to inspect a cell.\n"
                                          "Click to pin it; click again to unpin.\n"
                                          "Double-click to break on writes to it.");
     if (v->cols) InvalidateRect(v->cols, NULL, FALSE);
@@ -224,7 +225,7 @@ static void set_note(vidwin *v, const char *text)
 static void break_on_pixel(vidwin *v)
 {
     char msg[160];
-    int id = osivid_tab_break_on_pixel(v->tab);
+    int id = osivid_tab_break_on_cell(v->tab);
     if (id >= 0) snprintf(msg, sizeof msg, "Break on writes to the cell added (see Breakpoints)");
     else snprintf(msg, sizeof msg, "Nothing to break on: pin or hover a cell first");
     set_note(v, msg);
@@ -315,14 +316,14 @@ static LRESULT CALLBACK pic_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-/* ---- the Colours panel: four palettes of four swatches, and a description ---- */
+/* ---- the Colours panel: the 630's 16 cell colours as swatches, and a description ---- */
 
 #define PAL_MAX_CELL 56
 
-/* the grid's cell size and the width the palette names take, from the panel's size */
+/* the grid's cell size and the width the row labels take, from the panel's size */
 static void col_metrics(vidwin *v, const RECT *rc, int *cell, int *left)
 {
-    int label_w = S(v, 110);
+    int label_w = S(v, 70);
     int cell_size = (rc->right - label_w) / PAL_COLS - S(v, 6);
     if (cell_size > S(v, PAL_MAX_CELL)) cell_size = S(v, PAL_MAX_CELL);
     if (cell_size < 8) cell_size = 8;
@@ -332,9 +333,9 @@ static void col_metrics(vidwin *v, const RECT *rc, int *cell, int *left)
 
 static void swatch_describe(const osivid_swatch *swatch, char *out, size_t cap)
 {
-    snprintf(out, cap, "%s, value %d: %s (pen %d) #%06X\n%d rows use this palette; %ld of their cells hold %d%s",
-             swatch->palette_name, swatch->value, swatch->name, swatch->pen, swatch->rgb & 0xFFFFFF, swatch->rows,
-             swatch->cells, swatch->value, swatch->inspected ? "\nThe inspected pixel has it." : "");
+    snprintf(out, cap, "Nibble %d: %s\nA set dot #%06X on #%06X\n%ld visible cell%s hold it%s", swatch->nibble,
+             swatch->name, swatch->fg & 0xFFFFFF, swatch->bg & 0xFFFFFF, swatch->cells, swatch->cells == 1 ? "" : "s",
+             swatch->inspected ? "\nThe inspected cell has it." : "");
 }
 
 static void col_paint(vidwin *v, HWND h)
@@ -360,19 +361,30 @@ static void col_paint(vidwin *v, HWND h)
         const osivid_swatch *swatch = &swatches[index];
         int column = index % PAL_COLS, line = index / PAL_COLS;
         RECT cell_rect;
-        HBRUSH fill = CreateSolidBrush(RGB((swatch->rgb >> 16) & 255, (swatch->rgb >> 8) & 255, swatch->rgb & 255));
+        HBRUSH fill = CreateSolidBrush(RGB((swatch->bg >> 16) & 255, (swatch->bg >> 8) & 255, swatch->bg & 255));
+        HBRUSH dot = CreateSolidBrush(RGB((swatch->fg >> 16) & 255, (swatch->fg >> 8) & 255, swatch->fg & 255));
         cell_rect.left = left + column * (cell + S(v, 6));
         cell_rect.top = S(v, 3) + line * (cell / 2 + S(v, 8));
         cell_rect.right = cell_rect.left + cell;
         cell_rect.bottom = cell_rect.top + cell / 2;
         if (column == 0) {
-            wchar_t *name = wide(swatch->palette_name);
+            char range[16];
+            wchar_t *name;
+            snprintf(range, sizeof range, "%d-%d", swatch->nibble, swatch->nibble + 3);
+            name = wide(range);
             RECT name_rect = { 0, cell_rect.top, left - S(v, 4), cell_rect.bottom };
             if (name) DrawTextW(mem, name, -1, &name_rect, DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
             free(name);
         }
         FillRect(mem, &cell_rect, fill);
+        {
+            /* a set dot: the foreground the nibble gives a glyph's pixel */
+            RECT inner = cell_rect;
+            InflateRect(&inner, -(cell_rect.right - cell_rect.left) / 3, -(cell_rect.bottom - cell_rect.top) / 4);
+            FillRect(mem, &inner, dot);
+        }
         DeleteObject(fill);
+        DeleteObject(dot);
         if (swatch->inspected) {
             HBRUSH accent_brush = CreateSolidBrush(ACCENT_INK), white_brush = CreateSolidBrush(RGB(255, 255, 255));
             RECT outline = cell_rect;
@@ -401,7 +413,7 @@ static void col_paint(vidwin *v, HWND h)
             for (index = 0; index < count; index++)
                 if (swatches[index].inspected) shown = index;
         if (shown >= 0 && shown < count) swatch_describe(&swatches[shown], text, sizeof text);
-        else snprintf(text, sizeof text, "Each row picks one of four palettes from columns 125 and 126.\nHover a swatch for its use count.");
+        else snprintf(text, sizeof text, "The 630 has 16 cell colours: the nibble in colour memory sets a cell background and its ink.\nHover a swatch for its use count.");
         wide_text = wide(text);
         if (wide_text) DrawTextW(mem, wide_text, -1, &text_rect, DT_WORDBREAK | DT_NOPREFIX);
         free(wide_text);
@@ -530,8 +542,8 @@ static void fill_regs(vidwin *v)
 
 static void fill_lines(vidwin *v)
 {
-    const osivid_line_row *r;
-    int n = osivid_tab_lines(v->tab, &r), i;
+    const osivid_row *r;
+    int n = osivid_tab_rows(v->tab, &r), i;
     uint64_t sig = 1469598103934665603ull;
     for (i = 0; i < n; i++) {
         sig = fnv(sig, &r[i], sizeof r[i]);
@@ -548,10 +560,10 @@ static void fill_lines(vidwin *v)
         lv_cell(v->lines, i, 0, text);
         snprintf(text, sizeof text, "%d", r[i].scanline);
         lv_cell(v->lines, i, 1, text);
-        lv_cell(v->lines, i, 2, r[i].palette_name ? r[i].palette_name : "");
+        snprintf(text, sizeof text, "$%04X", r[i].addr);
+        lv_cell(v->lines, i, 2, text);
+        lv_cell(v->lines, i, 3, r[i].text);
         snprintf(text, sizeof text, "%d", r[i].writes);
-        lv_cell(v->lines, i, 3, text);
-        snprintf(text, sizeof text, "%d", r[i].pal_writes);
         lv_cell(v->lines, i, 4, text);
         if (r[i].last_pc >= 0)
             snprintf(text, sizeof text, "$%04X c%d f%u", r[i].last_pc, r[i].last_col, (unsigned)r[i].last_frame);
@@ -560,7 +572,7 @@ static void fill_lines(vidwin *v)
         lv_cell(v->lines, i, 5, text);
         snprintf(text, sizeof text, "%s%s", r[i].visible ? "" : "hidden ", r[i].beam ? "BEAM" : "");
         lv_cell(v->lines, i, 6, text);
-        mark_hot(&v->lf, n, i, r[i].beam || r[i].pal_writes > 0);
+        mark_hot(&v->lf, n, i, r[i].beam || r[i].writes > 0);
     }
     if (n == 0) mark_hot(&v->lf, 0, 0, 0);
     SendMessageW(v->lines, WM_SETREDRAW, TRUE, 0);
@@ -573,7 +585,7 @@ static void write_filter_read(vidwin *v)
     memset(&f, 0, sizeof f);
     f.this_frame = SendMessageW(v->wr_frame, BM_GETCHECK, 0, 0) == BST_CHECKED;
     f.changes_only = SendMessageW(v->wr_changes, BM_GETCHECK, 0, 0) == BST_CHECKED;
-    f.palette_cols = SendMessageW(v->wr_palcols, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    f.colour_only = SendMessageW(v->wr_colour, BM_GETCHECK, 0, 0) == BST_CHECKED;
     f.inspected_cell = SendMessageW(v->wr_cell, BM_GETCHECK, 0, 0) == BST_CHECKED;
     f.inspected_row = SendMessageW(v->wr_row, BM_GETCHECK, 0, 0) == BST_CHECKED;
     osivid_tab_set_write_filter(v->tab, &f);
@@ -582,7 +594,7 @@ static void write_filter_read(vidwin *v)
 
 static void fill_writes(vidwin *v)
 {
-    const osidebug_vram_write *w;
+    const osidebug_screen_write *w;
     int n = osivid_tab_writes(v->tab, &w), i;
     uint64_t sig = fnv(1469598103934665603ull, &n, sizeof n);
     char head[96];
@@ -636,19 +648,19 @@ static int cur_section(vidwin *v)
 static void show_section(vidwin *v)
 {
     int s = cur_section(v);
-    ShowWindow(v->pixel, s == OSIVID_S_PIXEL ? SW_SHOW : SW_HIDE);
-    ShowWindow(v->unpin, s == OSIVID_S_PIXEL ? SW_SHOW : SW_HIDE);
+    ShowWindow(v->pixel, s == OSIVID_S_CELL ? SW_SHOW : SW_HIDE);
+    ShowWindow(v->unpin, s == OSIVID_S_CELL ? SW_SHOW : SW_HIDE);
     ShowWindow(v->regs, s == OSIVID_S_REGISTERS ? SW_SHOW : SW_HIDE);
     ShowWindow(v->cols, s == OSIVID_S_COLOURS ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_frame, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_changes, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
-    ShowWindow(v->wr_palcols, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
+    ShowWindow(v->wr_colour, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_cell, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_row, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_clear, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_count, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
     ShowWindow(v->wr_list, s == OSIVID_S_WRITES ? SW_SHOW : SW_HIDE);
-    ShowWindow(v->lines, s == OSIVID_S_LINES ? SW_SHOW : SW_HIDE);
+    ShowWindow(v->lines, s == OSIVID_S_ROWS ? SW_SHOW : SW_HIDE);
     ShowWindow(v->beam, s == OSIVID_S_TIMING ? SW_SHOW : SW_HIDE);
     ShowWindow(v->timing, s == OSIVID_S_TIMING ? SW_SHOW : SW_HIDE);
 }
@@ -672,7 +684,7 @@ static void refresh_view(vidwin *v, unsigned what)
         switch (cur_section(v)) {
         case OSIVID_S_REGISTERS: fill_regs(v); break;
         case OSIVID_S_COLOURS: InvalidateRect(v->cols, NULL, FALSE); break;
-        case OSIVID_S_LINES: fill_lines(v); break;
+        case OSIVID_S_ROWS: fill_lines(v); break;
         case OSIVID_S_WRITES: fill_writes(v); break;
         case OSIVID_S_TIMING: fill_timing(v); break;
         default: break;
@@ -781,7 +793,7 @@ static void layout(vidwin *v)
         MoveWindow(v->lines, cx, cy, cw, ch, TRUE);
         {
             int wx = cx, wy = cy, bw;
-            HWND chk[5] = { v->wr_frame, v->wr_changes, v->wr_palcols, v->wr_cell, v->wr_row };
+            HWND chk[5] = { v->wr_frame, v->wr_changes, v->wr_colour, v->wr_cell, v->wr_row };
             for (i = 0; i < 5; i++) {
                 wchar_t lbl[64];
                 GetWindowTextW(chk[i], lbl, 64);
@@ -801,12 +813,12 @@ static void layout(vidwin *v)
         }
         MoveWindow(v->beam, cx, cy, cw, S(v, 20), TRUE);
         MoveWindow(v->timing, cx, cy + S(v, 30), cw, ch - S(v, 30), TRUE);
-        SendMessageW(v->regs, LVM_SETCOLUMNWIDTH, 0, S(v, 62));
+        SendMessageW(v->regs, LVM_SETCOLUMNWIDTH, 0, S(v, 72));
         SendMessageW(v->regs, LVM_SETCOLUMNWIDTH, 1, S(v, 116));
         SendMessageW(v->regs, LVM_SETCOLUMNWIDTH, 2, S(v, 170));
         SendMessageW(v->regs, LVM_SETCOLUMNWIDTH, 3, S(v, 520));
         {
-            static const int lw_[7] = { 34, 46, 84, 52, 56, 118, 70 };
+            static const int lw_[7] = { 34, 46, 62, 260, 52, 118, 70 };
             for (i = 0; i < 7; i++) SendMessageW(v->lines, LVM_SETCOLUMNWIDTH, (WPARAM)i, S(v, lw_[i]));
         }
     }
@@ -864,10 +876,13 @@ static LRESULT CALLBACK page_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             write_filter_read(v);
             refresh_view(v, OSIVID_TAB_TABLES);
         } else if (id == IDV_WR_LIST && code == LBN_SELCHANGE) {
-            const osidebug_vram_write *w;
+            const osidebug_screen_write *w;
             int n = osivid_tab_writes(v->tab, &w), i = (int)SendMessageW(v->wr_list, LB_GETCURSEL, 0, 0);
             if (i >= 0 && i < n) {
-                osivid_tab_pin_cell(v->tab, w[i].row, w[i].col);
+                osidebug_video vid;
+                const int off = w[i].addr & 0x3FF;
+                osidebug_video_get(v->engine, &vid);
+                if (vid.cols > 0) osivid_tab_pin_cell(v->tab, off / vid.cols, off % vid.cols);
                 InvalidateRect(v->pic, NULL, FALSE);
                 update_pixel(v);
             }
@@ -887,7 +902,7 @@ static LRESULT CALLBACK page_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (nh->idFrom == IDV_SEC && nh->code == TCN_SELCHANGE) {
             show_section(v);
             refresh_view(v, OSIVID_TAB_TABLES);
-        } else if ((nh->idFrom == IDV_REGS || nh->idFrom == IDV_LINES) && nh->code == NM_CUSTOMDRAW) {
+        } else if ((nh->idFrom == IDV_REGS || nh->idFrom == IDV_ROWS) && nh->code == NM_CUSTOMDRAW) {
             NMLVCUSTOMDRAW *cd = (NMLVCUSTOMDRAW *)lp;
             listfill *lf = nh->idFrom == IDV_REGS ? &v->rf : &v->lf;
             if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
@@ -898,7 +913,7 @@ static LRESULT CALLBACK page_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                         cd->clrTextBk = ACCENT;
                         cd->clrText = ACCENT_INK;
                     } else {                            /* a line where something changed */
-                        cd->clrTextBk = RGB(0xEF, 0xE6, 0xD4);
+                        cd->clrTextBk = RGB(0xEC, 0xE9, 0xE2);
                         cd->clrText = RGB(0, 0, 0);
                     }
                 }
@@ -979,14 +994,15 @@ HWND dbg_video_create(HWND parent, osidebug *engine, HFONT ui, HFONT mono, int d
     const osivid_overlay_info *od;
     const int *zv;
     TCITEMW item;
-    static const wchar_t *const regcols[4] = { L"Port", L"Value", L"Last write", L"Meaning" };
-    static const wchar_t *const linecols[7] = { L"Row", L"Line", L"Palette", L"Writes", L"Pal wr", L"Last writer", L"Notes" };
+    static const wchar_t *const regcols[4] = { L"Register", L"Value", L"Last write", L"Meaning" };
+    static const wchar_t *const linecols[7] = { L"Row", L"Line", L"Address", L"Text", L"Writes", L"Last writer", L"Notes" };
     if (!v) return NULL;
     register_classes(inst);
     v->ui = ui;
     v->mono = mono;
     v->dpi = dpi > 0 ? dpi : 96;
     v->pal_hover = -1;
+    v->engine = engine;
     v->tab = osivid_tab_new(engine);
     if (!v->tab) {
         free(v);
@@ -1046,10 +1062,10 @@ HWND dbg_video_create(HWND parent, osidebug *engine, HFONT ui, HFONT mono, int d
     v->pixel = mk(v, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDV_PIXEL, mono);
     v->unpin = mk(v, L"BUTTON", L"Unpin", BS_PUSHBUTTON | WS_TABSTOP, IDV_UNPIN, ui);
     v->regs = mk_list(v, IDV_REGS, regcols, 4);
-    v->lines = mk_list(v, IDV_LINES, linecols, 7);
+    v->lines = mk_list(v, IDV_ROWS, linecols, 7);
     v->wr_frame = mk(v, L"BUTTON", L"This frame", BS_AUTOCHECKBOX | WS_TABSTOP, IDV_WR_FRAME, ui);
     v->wr_changes = mk(v, L"BUTTON", L"Changes only", BS_AUTOCHECKBOX | WS_TABSTOP, IDV_WR_CHANGES, ui);
-    v->wr_palcols = mk(v, L"BUTTON", L"Palette columns", BS_AUTOCHECKBOX | WS_TABSTOP, IDV_WR_PALCOLS, ui);
+    v->wr_colour = mk(v, L"BUTTON", L"Colour memory only", BS_AUTOCHECKBOX | WS_TABSTOP, IDV_WR_COLOUR, ui);
     v->wr_cell = mk(v, L"BUTTON", L"Inspected cell", BS_AUTOCHECKBOX | WS_TABSTOP, IDV_WR_CELL, ui);
     v->wr_row = mk(v, L"BUTTON", L"Inspected row", BS_AUTOCHECKBOX | WS_TABSTOP, IDV_WR_ROW, ui);
     v->wr_clear = mk(v, L"BUTTON", L"Clear", BS_PUSHBUTTON | WS_TABSTOP, IDV_WR_CLEAR, ui);
@@ -1074,7 +1090,7 @@ HWND dbg_video_create(HWND parent, osidebug *engine, HFONT ui, HFONT mono, int d
         osivid_tab_write_filter(v->tab, &filter);
         SendMessageW(v->wr_frame, BM_SETCHECK, filter.this_frame ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(v->wr_changes, BM_SETCHECK, filter.changes_only ? BST_CHECKED : BST_UNCHECKED, 0);
-        SendMessageW(v->wr_palcols, BM_SETCHECK, filter.palette_cols ? BST_CHECKED : BST_UNCHECKED, 0);
+        SendMessageW(v->wr_colour, BM_SETCHECK, filter.colour_only ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(v->wr_cell, BM_SETCHECK, filter.inspected_cell ? BST_CHECKED : BST_UNCHECKED, 0);
         SendMessageW(v->wr_row, BM_SETCHECK, filter.inspected_row ? BST_CHECKED : BST_UNCHECKED, 0);
     }

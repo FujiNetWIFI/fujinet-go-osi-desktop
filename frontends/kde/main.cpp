@@ -53,8 +53,9 @@ int main(int argc, char **argv)
     app.setApplicationDisplayName(QStringLiteral("FujiNet Go OSI"));
     app.setDesktopFileName(QStringLiteral("online.fujinet.go.osi.kde"));
 
-    /* a path on the command line goes where Open would put it: a cartridge boots in place of CONFIG, anything else goes to
-     * the SD folder, once the window is up to say so */
+    /* a path on the command line goes where a drop would put it: a disk image
+     * to the SD folder, a cassette file to the cassette, once the window is up
+     * to say so */
     const QString arg = argc > 1 ? QFileInfo(QString::fromLocal8Bit(argv[1])).absoluteFilePath() : QString();
     const QString socketPath = instanceSocket();
     if (handOver(socketPath, arg)) return 0;

@@ -186,6 +186,7 @@ struct osi_mach {
     /* the keyboard: kbd_latch is the row select (and the DAC's input);
      * matrix bits are 1 = pressed, the board reads them active low */
     uint8_t kbd_latch;
+    uint32_t kbd_reads;       /* reads of $DF00 (the typing queue waits for the program to look) */
     uint8_t matrix[8];        /* what the CPU sees, rebuilt from the sources */
     uint8_t keys_live[8];     /* set by the host between instructions */
     bool shift_lock;          /* the latching key, down */

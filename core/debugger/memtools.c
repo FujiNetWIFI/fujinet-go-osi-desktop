@@ -14,18 +14,17 @@
 #include <string.h>
 #include <strings.h>
 
-/* the nominal top of each space (the CART space's real size depends on the
- * cartridge: 64K of image then the 32K arena at most) */
+/* the nominal top of each space */
 static long space_top(int space)
 {
-    static const long top[5] = { 0xFFFF, 63, 8191, 0x17FFF, 255 };
-    return space >= 0 && space <= OSI_SPACE_IO ? top[space] : -1;
+    static const long top[4] = { 0xFFFF, 0x3FF, 0x3FF, 0x5FFF };
+    return space >= 0 && space <= OSI_SPACE_CARD ? top[space] : -1;
 }
 
 const char *osimem_space_name(int space)
 {
-    static const char *const names[5] = { "PROG", "SCRATCH", "VRAM", "CART", "IO" };
-    return space >= 0 && space <= OSI_SPACE_IO ? names[space] : "?";
+    static const char *const names[4] = { "CPU", "VRAM", "COLOR", "CARD" };
+    return space >= 0 && space <= OSI_SPACE_CARD ? names[space] : "?";
 }
 
 /* ---- range parsing ------------------------------------------------------------ */
@@ -33,27 +32,6 @@ const char *osimem_space_name(int space)
 static int hexdigit(char c)
 {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-}
-
-/* a scratchpad register by name: r12, j, h, k, q, hu ... ql; -1 if it is none */
-static int scratch_index(const char *tok)
-{
-    static const struct { const char *name; int reg; } names[] = {
-        { "j", 9 }, { "h", 10 }, { "k", 12 }, { "q", 14 },
-        { "hu", 10 }, { "hl", 11 }, { "ku", 12 }, { "kl", 13 }, { "qu", 14 }, { "ql", 15 },
-    };
-
-    if ((tok[0] == 'r' || tok[0] == 'R') && isdigit((unsigned char)tok[1]))
-    {
-        char *end;
-        long num = strtol(tok + 1, &end, 10);
-        if (*end == '\0')
-            return num >= 0 && num < 64 ? (int)num : -2;
-    }
-    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
-        if (!strcasecmp(tok, names[i].name))
-            return names[i].reg;
-    return -1;
 }
 
 static int eval_addr(osidebug *d, int space, const char *text, size_t len, long *out)
@@ -67,32 +45,29 @@ static int eval_addr(osidebug *d, int space, const char *text, size_t len, long 
     memcpy(buf, text, len);
     buf[len] = '\0';
 
-    if (space == OSI_SPACE_SCRATCH) {
-        int reg = scratch_index(buf);
-        size_t pos;
-        if (reg == -2) return 0;
-        if (reg >= 0) { *out = reg; return 1; }
-        /* a bare number here is decimal, like "bps 59" */
-        for (pos = 0; pos < len && isdigit((unsigned char)buf[pos]); pos++) ;
-        if (pos == len) { *out = strtol(buf, NULL, 10); return *out <= space_top(space); }
-    }
-    if (space == OSI_SPACE_VRAM) {
+    if (space == OSI_SPACE_VRAM || space == OSI_SPACE_COLOR) {
         char *comma = strchr(buf, ',');
         if (comma) {
             long row, col;
+            osidebug_video vid;
+            int cols, rows;
+            osidebug_video_get(d, &vid);
+            /* with no machine yet, the power-on mode's grid */
+            cols = vid.cols ? vid.cols : 32;
+            rows = vid.rows ? vid.rows : 32;
             *comma = '\0';
             /* row and column are plain expressions: "10" is ten */
             if (osidebug_eval(d, buf, &row, err, sizeof err) != 0 ||
                 osidebug_eval(d, comma + 1, &col, err, sizeof err) != 0 ||
-                row < 0 || row > 63 || col < 0 || col > 127)
+                row < 0 || row >= rows || col < 0 || col >= cols)
                 return 0;
-            *out = row * OSIDEBUG_VRAM_COLS + col;
+            *out = row * cols + col;
             return 1;
         }
     }
-    /* A bare 1-5 digit token is hex here (memory fields have always taken
+    /* A bare 1-4 digit token is hex here (memory fields have always taken
      * "C000"), unless it names a label. */
-    if (space != OSI_SPACE_SCRATCH && len <= (space == OSI_SPACE_CART ? 5u : 4u)) {
+    if (len <= 4u) {
         size_t pos;
         for (pos = 0; pos < len && hexdigit(buf[pos]); pos++) ;
         if (pos == len && osidebug_label_address(d, buf) < 0) {
@@ -103,8 +78,6 @@ static int eval_addr(osidebug *d, int space, const char *text, size_t len, long 
     }
     if (osidebug_eval(d, buf, &value, err, sizeof err) != 0)
         return 0;
-    if (space == OSI_SPACE_PROG)
-        value &= 0xFFFF;
     if (value < 0 || value > space_top(space))
         return 0;
     *out = value;
@@ -127,7 +100,7 @@ int osisym_parse_range(osidebug *d, int space, const char *text, uint32_t *low,
     size_t len;
     long first, last;
 
-    if (!d || !text || !low || !high || space < 0 || space > OSI_SPACE_IO) return 0;
+    if (!d || !text || !low || !high || space < 0 || space > OSI_SPACE_CARD) return 0;
     while (isspace((unsigned char)*text)) text++;
     len = strlen(text);
     if (!len) return 0;
@@ -182,7 +155,7 @@ int osiwatch_add(int space, const char *text)
 {
     int idx = -1;
 
-    if (!text || space < 0 || space > OSI_SPACE_IO) return -1;
+    if (!text || space < 0 || space > OSI_SPACE_CARD) return -1;
     while (isspace((unsigned char)*text)) text++;
     if (!*text) return -1;
     pthread_mutex_lock(&g_watch.mtx);
@@ -234,7 +207,7 @@ const char *osiwatch_text(int index)
 
 int osiwatch_space(int index)
 {
-    int space = OSI_SPACE_PROG;
+    int space = OSI_SPACE_CPU;
     pthread_mutex_lock(&g_watch.mtx);
     if (index >= 0 && index < g_watch.count) space = g_watch.space[index];
     pthread_mutex_unlock(&g_watch.mtx);
@@ -261,16 +234,20 @@ int osiwatch_range(osidebug *d, int index, uint32_t *low, uint32_t *high)
 }
 
 /* an address as the space writes it */
-static int addr_text(int space, uint32_t addr, char *dst, size_t n)
+static int addr_text(osidebug *dbg, int space, uint32_t addr, char *dst, size_t size)
 {
     switch (space) {
-    case OSI_SPACE_SCRATCH: return snprintf(dst, n, "r%u", addr);
     case OSI_SPACE_VRAM:
-        return snprintf(dst, n, "$%04X (row %u col %u)", addr, addr / OSIDEBUG_VRAM_COLS,
-                        addr % OSIDEBUG_VRAM_COLS);
-    case OSI_SPACE_CART:    return snprintf(dst, n, "$%05X", addr);
-    case OSI_SPACE_IO:      return snprintf(dst, n, "$%02X", addr);
-    default:                return snprintf(dst, n, "$%04X", addr);
+    case OSI_SPACE_COLOR: {
+        osidebug_video vid;
+        osidebug_video_get(dbg, &vid);
+        if (!vid.cols)
+            vid.cols = 32;
+        return snprintf(dst, size, "$%03X (row %u col %u)", addr, addr / (uint32_t)vid.cols,
+                        addr % (uint32_t)vid.cols);
+    }
+    case OSI_SPACE_CARD:    return snprintf(dst, size, "$%04X", addr);
+    default:                return snprintf(dst, size, "$%04X", addr);
     }
 }
 
@@ -288,9 +265,9 @@ int osiwatch_format(osidebug *d, int index, char *dst, int dstsz)
     snprintf(text, sizeof text, "%s", watch);
     if (!osisym_parse_range(d, space, text, &low, &high))
         return snprintf(dst, (size_t)dstsz, "%-14s ?", text);
-    addr_text(space, low, where, sizeof where);
-    len = snprintf(dst, (size_t)dstsz, "%-14s %s%s%s", text, space == OSI_SPACE_PROG ? "" : osimem_space_name(space),
-                 space == OSI_SPACE_PROG ? "" : " ", where);
+    addr_text(d, space, low, where, sizeof where);
+    len = snprintf(dst, (size_t)dstsz, "%-14s %s%s%s", text, space == OSI_SPACE_CPU ? "" : osimem_space_name(space),
+                 space == OSI_SPACE_CPU ? "" : " ", where);
     if (len >= dstsz) return dstsz - 1;
     if (!osidebug_is_stopped(d))
         return len + snprintf(dst + len, (size_t)(dstsz - len), "  -");
@@ -301,7 +278,7 @@ int osiwatch_format(osidebug *d, int index, char *dst, int dstsz)
     }
     {
         char top[40];
-        addr_text(space, high, top, sizeof top);
+        addr_text(d, space, high, top, sizeof top);
         len += snprintf(dst + len, (size_t)(dstsz - len), "-%s ", top);
     }
     for (i = 0; i < 8 && low + (uint32_t)i <= high && len < dstsz - 4; i++) {
@@ -362,62 +339,25 @@ int osisearch_parse(int kind, const char *text, uint8_t *pat, int *count,
 int osibp_describe(osidebug *d, const osidebug_breakpoint *b, char *dst,
                    int dstsz)
 {
-    static const struct { int bit; const char *name; } types[] = {
-        { OSIDEBUG_BP_EXEC, "Exec" }, { OSIDEBUG_BP_READ, "Read" },
-        { OSIDEBUG_BP_WRITE, "Write" }, { OSIDEBUG_BP_IN, "In" },
-        { OSIDEBUG_BP_OUT, "Out" }, { OSIDEBUG_BP_VRAM, "VRAM" },
-        { OSIDEBUG_BP_SCRATCH, "Scratch" },
-    };
-    char kinds[48] = "", label[48] = "";
-    int len, i;
+    char kinds[32] = "", label[48] = "";
+    int len;
 
     if (!dst || dstsz <= 0) return 0;
     dst[0] = '\0';
     if (!b) return 0;
-    for (i = 0; i < (int)(sizeof types / sizeof types[0]); i++) {
-        /* read + write together is one "Access" entry */
-        if ((b->type & OSIDEBUG_BP_ACCESS) == OSIDEBUG_BP_ACCESS) {
-            if (types[i].bit == OSIDEBUG_BP_READ) {
-                if (kinds[0]) strncat(kinds, "/", sizeof kinds - strlen(kinds) - 1);
-                strncat(kinds, "Access", sizeof kinds - strlen(kinds) - 1);
-                continue;
-            }
-            if (types[i].bit == OSIDEBUG_BP_WRITE) continue;
-        }
-        if (b->type & types[i].bit) {
-            if (kinds[0]) strncat(kinds, "/", sizeof kinds - strlen(kinds) - 1);
-            strncat(kinds, types[i].name, sizeof kinds - strlen(kinds) - 1);
-        }
-    }
-    switch (b->type & (OSIDEBUG_BP_IN | OSIDEBUG_BP_OUT | OSIDEBUG_BP_VRAM | OSIDEBUG_BP_SCRATCH)) {
-    case 0:
-        /* a label only names a PROG address */
-        osidebug_address_label(d, b->start, label, sizeof label);
-        if (b->start == b->end)
-            len = snprintf(dst, (size_t)dstsz, "%s  $%04X", kinds, b->start);
-        else
-            len = snprintf(dst, (size_t)dstsz, "%s  $%04X-$%04X", kinds, b->start, b->end);
-        break;
-    case OSIDEBUG_BP_VRAM:
-        len = snprintf(dst, (size_t)dstsz, "%s  row %u col %u", kinds, b->start / OSIDEBUG_VRAM_COLS,
-                     b->start % OSIDEBUG_VRAM_COLS);
-        if (b->start != b->end && len < dstsz)
-            len += snprintf(dst + len, (size_t)(dstsz - len), " to row %u col %u",
-                          b->end / OSIDEBUG_VRAM_COLS, b->end % OSIDEBUG_VRAM_COLS);
-        break;
-    case OSIDEBUG_BP_SCRATCH:
-        if (b->start == b->end)
-            len = snprintf(dst, (size_t)dstsz, "%s  r%u", kinds, b->start);
-        else
-            len = snprintf(dst, (size_t)dstsz, "%s  r%u-r%u", kinds, b->start, b->end);
-        break;
-    default:
-        if (b->start == b->end)
-            len = snprintf(dst, (size_t)dstsz, "%s  %u", kinds, b->start);
-        else
-            len = snprintf(dst, (size_t)dstsz, "%s  %u-%u", kinds, b->start, b->end);
-        break;
-    }
+    if ((b->type & OSIDEBUG_BP_ACCESS) == OSIDEBUG_BP_ACCESS)
+        snprintf(kinds, sizeof kinds, "Access");
+    else if (b->type & OSIDEBUG_BP_READ)
+        snprintf(kinds, sizeof kinds, "Read");
+    else if (b->type & OSIDEBUG_BP_WRITE)
+        snprintf(kinds, sizeof kinds, "Write");
+    else
+        snprintf(kinds, sizeof kinds, "Exec");
+    osidebug_address_label(d, b->start, label, sizeof label);
+    if (b->start == b->end)
+        len = snprintf(dst, (size_t)dstsz, "%s  $%04X", kinds, b->start);
+    else
+        len = snprintf(dst, (size_t)dstsz, "%s  $%04X-$%04X", kinds, b->start, b->end);
     if (len >= dstsz) return dstsz - 1;
     if (len < dstsz && label[0])
         len += snprintf(dst + len, (size_t)(dstsz - len), " (%s)", label);

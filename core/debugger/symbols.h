@@ -1,14 +1,13 @@
 /*
- * symbols -- the debugger's label tables: built-in names for the BIOS's
- * four entry points, the cartridge's signature, entry and APPBANK window, the
- * Videocart RAM and bank latch and the FujiNet cartridge's mailbox, the
- * console's port names, plus whatever symbol files the user loads.
+ * symbols -- the debugger's label tables: built-in names for the SYN600
+ * monitor's and BASIC's entry points, the I/O registers (keyboard, $D800,
+ * the cassette ACIA, the 630, the FujiNet card's floppy and pipe), plus
+ * whatever symbol files the user loads (ld65 -Ln label files, ca65/ld65 map
+ * exports, plain "AAAA name" lists).
  *
- * Labels name PROG addresses (16 bits). A label belongs to an address, not to
+ * Labels name CPU addresses (16 bits). A label belongs to an address, not to
  * a bank: every label matches any bank. The bank field stays (the family's
- * table format, and a WLA-DX "BB:AAAA" file still reads). An entry whose bank
- * is SYM_BANK_PORT names an I/O PORT (0-255), not a PROG address: it resolves
- * by name (`bpo ROW_SOUND`, `print PANEL`) but never labels a disassembly line.
+ * table format, and a WLA-DX "BB:AAAA" file still reads).
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -49,6 +48,10 @@ int  symtab_add(symtab *t, uint16_t addr, int bank, const char *name, int builti
 /* Remove the user labels at addr (any bank). */
 void symtab_remove_at(symtab *t, uint16_t addr);
 
+/* Sort the table by address now (a lookup does it too), so indices read by
+ * symtab_name_at and the engine stay put until the next add. */
+void symtab_sort(symtab *tab);
+
 /* The label at addr, or NULL. `bank` is the 16K ROM bank mapped at addr now
  * (SYM_BANK_ANY when unknown or not cartridge memory). */
 const char *symtab_lookup(symtab *t, uint16_t addr, int bank);
@@ -64,16 +67,6 @@ int  symtab_load(symtab *t, const char *path, char *msg, int msgsz);
 
 /* For completion: the i-th label name, NULL past the end. */
 const char *symtab_name_at(symtab *t, int i);
-
-/* The name of an I/O port (the first one given it), or NULL. */
-const char *symtab_port_name(symtab *t, unsigned port);
-
-/* The name of a console address inside the FujiNet cartridge's mailbox
- * ($F800-$FFFF) that the plain labels do not cover -- the reply window, the
- * register and page-select hotspots and the TX page ("REPLY+0010",
- * "REGSEL+05", "APPBANK_SEL+03", "TXDATA+7F") -- or NULL. The returned text
- * is in a static buffer, valid until the next call. */
-const char *osi_mailbox_name(uint16_t addr);
 
 /* symbols_builtin.c */
 void symtab_add_builtins(symtab *t);

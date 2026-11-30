@@ -83,11 +83,11 @@ static void both_ways(void)
     check(read_all() == 2, "a request and its reply are two packets");
     check(p[0].to_host == 0 && p[0].device == 0x70 && p[0].command == 0xF4 && p[0].length == 6 &&
           p[0].nbytes == 6, "the request's header");
-    check(strcmp(p[0].text, "Channel F \xe2\x86\x92 FujiNet 70 F4 READ HOST SLOTS (6 bytes)") == 0,
+    check(strcmp(p[0].text, "C1P \xe2\x86\x92 FujiNet 70 F4 READ HOST SLOTS (6 bytes)") == 0,
           "the request is named");
     check(p[1].to_host == 1 && p[1].command == 0x01 && p[1].length == 11 && p[1].nbytes == 11 &&
           memcmp(p[1].data + 6, slots, sizeof slots) == 0, "the reply's header and bytes");
-    check(strncmp(p[1].text, "FujiNet \xe2\x86\x92 Channel F 70 01", 25) == 0, "the reply's line");
+    check(strncmp(p[1].text, "FujiNet \xe2\x86\x92 C1P 70 01", 21) == 0, "the reply's line");
     check(p[0].repeat == 1 && p[1].repeat == 1 && p[1].serial > p[0].serial, "counts and serials");
 }
 
@@ -131,7 +131,7 @@ static void long_and_short(void)
     check(p[0].nbytes == 106 && p[0].data[63] == 57, "a long packet keeps its first 64 bytes");
     check(p[1].nbytes == 3 && p[1].device == -1 && p[1].command == -1 && p[1].length == -1,
           "a short packet has no header");
-    check(strcmp(p[1].text, "Channel F \xe2\x86\x92 FujiNet 3 bytes") == 0, "the short packet's line");
+    check(strcmp(p[1].text, "C1P \xe2\x86\x92 FujiNet 3 bytes") == 0, "the short packet's line");
 }
 
 static void send_drops_partial(void)

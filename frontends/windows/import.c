@@ -1,7 +1,7 @@
 /*
- * Choosing and importing cartridges and the BIOS: the common file dialog
- * (several files at once) or the folder browser, each path through the
- * session, then one message box saying what came of it. Also Open SD Folder.
+ * Choosing and importing disk images and cassette files: the common file
+ * dialog (several files at once), each path through the session, then one
+ * message box saying what came of it. Also Open SD Folder.
  *
  * Copyright (C) 2026 Thomas Cherryhomes
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -16,10 +16,10 @@
 
 #include "win_common.h"
 
-static const char k_cart_filter[] =
-    "Channel F cartridges (*.bin;*.osi;*.zip)\0*.bin;*.osi;*.zip\0All files\0*.*\0\0";
-static const char k_bios_filter[] =
-    "BIOS images and ROM sets (*.zip;*.rom;*.bin)\0*.zip;*.rom;*.bin\0All files\0*.*\0\0";
+static const char k_disk_filter[] =
+    "OS-65D disk images (*.65d;*.os5;*.zip)\0*.65d;*.os5;*.zip\0All files\0*.*\0\0";
+static const char k_tape_filter[] =
+    "Cassette files (*.bas;*.lod;*.txt)\0*.bas;*.lod;*.txt\0All files\0*.*\0\0";
 
 UINT osi_import_help_msg(void)
 {
@@ -63,109 +63,45 @@ static int pick_each(HWND owner, const char *filter, const char *title, int help
     return 1;
 }
 
-static int pick_folder(HWND owner, const char *title, char *path, DWORD pathsz)
-{
-    BROWSEINFOA bi;
-    PIDLIST_ABSOLUTE pidl;
-    char dir[MAX_PATH] = "";
-    memset(&bi, 0, sizeof bi);
-    bi.hwndOwner = owner;
-    bi.lpszTitle = title;
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    pidl = SHBrowseForFolderA(&bi);
-    if (!pidl)
-        return 0;
-    if (!SHGetPathFromIDListA(pidl, dir))
-        dir[0] = '\0';
-    CoTaskMemFree(pidl);
-    snprintf(path, pathsz, "%s", dir);
-    return path[0] != '\0';
-}
-
-int osi_pick_cart(HWND owner, const char *title, char *path, DWORD pathsz)
+int osi_pick_tape(HWND owner, char *path, DWORD pathsz)
 {
     OPENFILENAMEA ofn;
     memset(&ofn, 0, sizeof ofn);
     path[0] = '\0';
     ofn.lStructSize = sizeof ofn;
     ofn.hwndOwner = owner;
-    ofn.lpstrFilter = k_cart_filter;
+    ofn.lpstrFilter = k_tape_filter;
     ofn.lpstrFile = path;
     ofn.nMaxFile = pathsz;
-    ofn.lpstrTitle = title;
+    ofn.lpstrTitle = "Play Tape";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetOpenFileNameA(&ofn) ? 1 : 0;
 }
 
-/* ---- the BIOS ------------------------------------------------------------------ */
-
-typedef struct {
-    osisession *session;
-    char log[6144];
-    int imported;
-    int refused;           /* paths the session refused outright */
-} import_log;
-
-static void import_one(const char *path, void *ctx)
+int osi_pick_tape_save(HWND owner, char *path, DWORD pathsz)
 {
-    import_log *l = ctx;
-    char msg[1024];
-    size_t len = strlen(l->log);
-    int rc;
-    msg[0] = '\0';
-    rc = osisession_rom_import(l->session, path, msg, sizeof msg);
-    if (rc > 0)
-        l->imported += rc;
-    else if (rc < 0)
-        l->refused++;
-    if (len < sizeof l->log - 1)
-        snprintf(l->log + len, sizeof l->log - len, "%s%s", len ? "\n" : "", msg);
+    OPENFILENAMEA ofn;
+    memset(&ofn, 0, sizeof ofn);
+    snprintf(path, pathsz, "%s", "recording.bas");
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = owner;
+    ofn.lpstrFilter = k_tape_filter;
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = pathsz;
+    ofn.lpstrTitle = "Save Recording";
+    ofn.lpstrDefExt = "bas";
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_OVERWRITEPROMPT;
+    return GetSaveFileNameA(&ofn) ? 1 : 0;
 }
 
-static int report_roms(HWND owner, import_log *l)
-{
-    if (l->log[0])
-        osi_message(owner, l->log, l->imported ? "BIOS Imported" : "Nothing Imported",
-                    (l->imported ? MB_ICONINFORMATION : MB_ICONWARNING) | MB_OK);
-    return l->imported;
-}
-
-int osi_import_bios(HWND owner, osisession *session, int folder)
-{
-    static import_log l;
-    memset(&l, 0, sizeof l);
-    l.session = session;
-    if (folder) {
-        char dir[MAX_PATH];
-        if (!pick_folder(owner, "Import BIOS from a Folder (MAME's osi.zip set works unpacked)",
-                         dir, sizeof dir))
-            return -1;
-        import_one(dir, &l);
-    } else if (!pick_each(owner, k_bios_filter, "Import BIOS", 0, import_one, &l)) {
-        return -1;
-    }
-    return report_roms(owner, &l);
-}
-
-int osi_import_roms(HWND owner, osisession *session, const char *const *paths, int n)
-{
-    static import_log l;
-    int i;
-    memset(&l, 0, sizeof l);
-    l.session = session;
-    for (i = 0; i < n; i++)
-        import_one(paths[i], &l);
-    return report_roms(owner, &l);
-}
-
-/* ---- cartridges for the SD host ---------------------------------------------- */
+/* ---- disks for the SD host ---------------------------------------------------- */
 
 typedef struct {
     osisession *session;
     int ok, failed;
     char first_name[MAX_PATH];
     char errors[2048];
-} cart_log;
+} disk_log;
 
 static const char *base_name(const char *path)
 {
@@ -174,12 +110,12 @@ static const char *base_name(const char *path)
     return s ? s + 1 : path;
 }
 
-static void import_cart(const char *path, void *ctx)
+static void import_disk(const char *path, void *ctx)
 {
-    cart_log *l = ctx;
+    disk_log *l = ctx;
     char dest[1024];
     dest[0] = '\0';
-    if (osisession_import_cart_to_sd(l->session, path, dest, sizeof dest) == 0) {
+    if (osisession_import_disk_to_sd(l->session, path, dest, sizeof dest) == 0) {
         if (!l->ok)
             snprintf(l->first_name, sizeof l->first_name, "%s", base_name(dest[0] ? dest : path));
         l->ok++;
@@ -192,13 +128,13 @@ static void import_cart(const char *path, void *ctx)
     }
 }
 
-int osi_import_carts(HWND owner, osisession *session)
+int osi_import_disks(HWND owner, osisession *session)
 {
-    static cart_log l;
+    static disk_log l;
     char note[2400];
     memset(&l, 0, sizeof l);
     l.session = session;
-    if (!pick_each(owner, k_cart_filter, "Import Cartridge to SD", 1, import_cart, &l))
+    if (!pick_each(owner, k_disk_filter, "Import Disk to SD", 1, import_disk, &l))
         return -1;
     if (l.failed) {
         if (l.ok)
@@ -207,13 +143,48 @@ int osi_import_carts(HWND owner, osisession *session)
             snprintf(note, sizeof note, "%s", l.errors);
         osi_message(owner, note, "Import failed", MB_ICONWARNING | MB_OK | MB_HELP);
     } else if (l.ok == 1) {
-        snprintf(note, sizeof note, "%s is on the SD host. Boot it from the CONFIG client.", l.first_name);
+        snprintf(note, sizeof note, "%s is on the SD host. Mount it from CONFIG.", l.first_name);
         osi_message(owner, note, "Imported", MB_ICONINFORMATION | MB_OK | MB_HELP);
     } else if (l.ok > 1) {
-        snprintf(note, sizeof note, "%d files are on the SD host. Boot them from the CONFIG client.", l.ok);
+        snprintf(note, sizeof note, "%d files are on the SD host. Mount them from CONFIG.", l.ok);
         osi_message(owner, note, "Imported", MB_ICONINFORMATION | MB_OK | MB_HELP);
     }
     return l.ok;
+}
+
+int osi_import_dropped(HWND owner, osisession *session, const char *const *paths, int n, char *note,
+                       int notesz)
+{
+    char errors[2048] = "";
+    int ok = 0;
+    if (note && notesz > 0) note[0] = '\0';
+    for (int i = 0; i < n; i++) {
+        char dest[1024];
+        const int tape = osisession_media_is_tape(paths[i]);
+        dest[0] = '\0';
+        if (osisession_import_media(session, paths[i], dest, sizeof dest) == 0) {
+            ok++;
+            if (note && notesz > 0) {
+                const size_t len = strlen(note);
+                if (len < (size_t)notesz - 1)
+                    snprintf(note + len, (size_t)notesz - len, "%s%s", len ? "; " : "",
+                             tape ? "playing the tape (File > Cassette > Stop ends it)" : "");
+                if (!tape && len < (size_t)notesz - 1) {
+                    const size_t at = strlen(note);
+                    snprintf(note + at, (size_t)notesz - at, "%s%s -> %s", len ? "; " : "", base_name(paths[i]),
+                             dest[0] ? dest : "SD folder");
+                }
+            }
+        } else {
+            const size_t len = strlen(errors);
+            if (len < sizeof errors - 1)
+                snprintf(errors + len, sizeof errors - len, "%s%s: %s", len ? "\n" : "", base_name(paths[i]),
+                         osisession_last_error(session));
+        }
+    }
+    if (errors[0])
+        osi_message(owner, errors, "Import failed", MB_ICONWARNING | MB_OK);
+    return ok;
 }
 
 /* ---- the SD folder ------------------------------------------------------------- */

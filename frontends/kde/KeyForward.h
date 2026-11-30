@@ -16,6 +16,8 @@
 #include <QKeyEvent>
 #include <cstdint>
 
+#include "osisession.h"
+
 /* Returns the keysym, or 0 when the key has no equivalent worth forwarding. */
 uint32_t osiKeysymFromQt(const QKeyEvent *e);
 
@@ -24,3 +26,9 @@ uint32_t osiKeysymFromQt(const QKeyEvent *e);
  * menus' Ctrl shortcuts are not listed: Qt takes those before a key event
  * exists, and a bare Ctrl is the console's. */
 bool osiIsAppKey(const QKeyEvent *e);
+
+/* A host key to the session: the key by position (keysym, from the scan
+ * code), the character it typed, the modifiers and the repeat flag, through
+ * osisession_key_event. Returns what that returns: 1 when the machine took
+ * the key, 0 when it is the frontend's. */
+bool osiForwardKey(osisession *session, const QKeyEvent *e, uint32_t keysym, bool down);

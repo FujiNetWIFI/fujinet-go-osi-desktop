@@ -49,7 +49,8 @@ private:
 
     osisession *m_session;
     FrameFeed *m_feed;
-    QImage m_scratch;          /* FB_WIDTH x FB_HEIGHT, filled by copy_frame */
+    QImage m_scratch;          /* the frame's size, filled by copy_frame */
+    int m_frameW = 384, m_frameH = 192;
     uint64_t m_serial = 0;
     bool m_dirty = true;       /* m_scratch holds a frame not yet uploaded (black at first) */
     double m_aspect = 4.0 / 3.0;

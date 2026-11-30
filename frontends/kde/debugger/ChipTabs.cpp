@@ -27,9 +27,7 @@ using dbgui::yesNo;
 
 namespace {
 
-const char *const kSoundModes[] = { "off", "1 kHz", "500 Hz", "120 Hz" };
-
-/* The memory map as the console sees it, a line a region. */
+/* The memory map as the machine sees it now, a line a region. */
 QString memoryMap(osidebug *d)
 {
     static osidebug_region map[64];
@@ -42,22 +40,22 @@ QString memoryMap(osidebug *d)
     return s;
 }
 
+const char *const kLinkStates[] = { "idle", "waiting for a reply", "orphaned" };
+
 } // namespace
 
-/* ---- contacts ------------------------------------------------------------------------- */
+/* ---- the keyboard matrix ------------------------------------------------------------- */
 
-/* A row of labelled contacts, a held one lit in the accent: a hand
- * controller's eight, or the panel's four buttons and RESET. */
-class ContactsWidget : public QWidget {
+/* The 8 x 8 matrix as the 600 board scans it: a held key lit in the accent,
+ * the rows the CPU selects (a 0 in $DF00's bit) marked. */
+class KeyMatrixWidget : public QWidget {
 public:
-    ContactsWidget(const QString &title, const QStringList &labels) : m_title(title), m_labels(labels)
+    KeyMatrixWidget() { setFixedSize(kHead + OSI_KEY_COLS * kW + 2, kTitleH + OSI_KEY_ROWS * kH + 2); }
+    void set(const uint8_t matrix[8], uint8_t select)
     {
-        setFixedSize(m_labels.size() * kW + 2, kTitleH + kH + 2);
-    }
-    void set(unsigned bits)
-    {
-        if (bits == m_bits) return;
-        m_bits = bits;
+        if (!memcmp(matrix, m_matrix, 8) && select == m_select) return;
+        memcpy(m_matrix, matrix, 8);
+        m_select = select;
         update();
     }
 
@@ -66,37 +64,45 @@ protected:
     {
         QPainter p(this);
         QFont f = font();
-        f.setPointSizeF(qMax(7.0, f.pointSizeF() * 0.85));
-        p.setPen(palette().color(QPalette::Text));
-        p.drawText(QRect(0, 0, width(), kTitleH), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+        f.setPointSizeF(qMax(7.0, f.pointSizeF() * 0.8));
         p.setFont(f);
-        for (int i = 0; i < m_labels.size(); ++i) {
-            const QRect r(1 + i * kW, kTitleH, kW - 3, kH - 2);
-            const bool on = (m_bits >> i) & 1u;
-            p.setPen(palette().color(QPalette::Mid));
-            p.setBrush(on ? osiAccentColor() : palette().color(QPalette::Base));
-            p.drawRoundedRect(r, 4, 4);
-            p.setPen(on ? osiAccentInk() : palette().color(QPalette::Text));
-            p.drawText(r, Qt::AlignCenter, m_labels[i]);
+        p.setPen(palette().color(QPalette::Text));
+        for (int c = 0; c < OSI_KEY_COLS; ++c)
+            p.drawText(QRect(kHead + c * kW, 0, kW, kTitleH), Qt::AlignCenter, QStringLiteral("col %1").arg(c));
+        for (int r = 0; r < OSI_KEY_ROWS; ++r) {
+            const bool sel = !((m_select >> r) & 1);
+            p.setPen(palette().color(QPalette::Text));
+            p.drawText(QRect(0, kTitleH + r * kH, kHead - 2, kH - 2), Qt::AlignRight | Qt::AlignVCenter,
+                       QStringLiteral("%1row %2").arg(sel ? QStringLiteral("► ") : QString()).arg(r));
+            for (int c = 0; c < OSI_KEY_COLS; ++c) {
+                const QRect cell(kHead + c * kW, kTitleH + r * kH, kW - 3, kH - 2);
+                const char *name = osi_key_name(r, c);
+                const bool on = (m_matrix[r] >> c) & 1u;
+                p.setPen(palette().color(QPalette::Mid));
+                p.setBrush(on ? osiAccentColor() : (name ? palette().color(QPalette::Base) : palette().color(QPalette::Window)));
+                p.drawRoundedRect(cell, 3, 3);
+                if (!name) continue;
+                p.setPen(on ? osiAccentInk() : palette().color(QPalette::Text));
+                p.drawText(cell, Qt::AlignCenter, QString::fromUtf8(name));
+            }
         }
     }
 
 private:
-    static constexpr int kW = 78, kH = 26, kTitleH = 20;
-    QString m_title;
-    QStringList m_labels;
-    unsigned m_bits = ~0u;
+    static constexpr int kW = 88, kH = 22, kTitleH = 18, kHead = 76;
+    uint8_t m_matrix[8] = {};
+    uint8_t m_select = 0xFF;
 };
 
-/* The beeper's level now, with a mark while it is forced on. */
+/* The DAC's level now, with a mark while the 630's tone sounds. */
 class LevelMeter : public QWidget {
 public:
     LevelMeter() { setFixedSize(300, 16); }
-    void set(int level, bool forced)
+    void set(int level, bool tone)
     {
-        if (level == m_level && forced == m_forced) return;
+        if (level == m_level && tone == m_tone) return;
         m_level = level;
-        m_forced = forced;
+        m_tone = tone;
         update();
     }
 
@@ -108,13 +114,13 @@ protected:
         p.setBrush(palette().color(QPalette::Base));
         p.drawRect(rect().adjusted(0, 0, -1, -1));
         p.setPen(Qt::NoPen);
-        p.setBrush(m_forced ? osiAccentColor() : osiAccentTextColor(this));
-        p.drawRect(1, 1, qBound(0, (width() - 2) * m_level / 32767, width() - 2), height() - 2);
+        p.setBrush(m_tone ? osiAccentColor() : osiAccentTextColor(this));
+        p.drawRect(1, 1, qBound(0, (width() - 2) * m_level / 255, width() - 2), height() - 2);
     }
 
 private:
     int m_level = -1;
-    bool m_forced = false;
+    bool m_tone = false;
 };
 
 /* ---- Sound ----------------------------------------------------------------------------- */
@@ -127,71 +133,75 @@ SoundTab::SoundTab(osidebug *debugger, QWidget *parent) : QWidget(parent), m_dbg
     v->addWidget(m_sound);
     m_meter = new LevelMeter;
     v->addWidget(m_meter, 0, Qt::AlignLeft);
-    v->addWidget(dbgui::dimLabel(QStringLiteral("The level of the beeper's envelope; in the accent while it is forced "
-                                                "on (about 2 ms after a mode change). Port 5 bits 7-6 pick the mode: "
-                                                "off, 1 kHz, 500 Hz or 120 Hz.")));
-    v->addWidget(dbgui::titleLabel(QStringLiteral("Sound-mode timeline")));
-    m_modes = dbgui::monoView();
-    v->addWidget(m_modes, 1);
+    v->addWidget(dbgui::dimLabel(QStringLiteral("The DAC's value ($DF00's last write, 8 bits on a Series II with $D800 "
+                                                "bit 4 set; 4 bits on a Series I); in the accent while the 630's "
+                                                "tone sounds. The tone is 49152 / the divisor at $F7C0, switched by "
+                                                "$F7E0 bit 1.")));
+    auto *head = new QHBoxLayout;
+    head->addWidget(dbgui::titleLabel(QStringLiteral("Sound writes: $DF00, $D800, $F7C0, $F7E0")), 1);
+    auto *clear = new QPushButton(QStringLiteral("Clear"));
+    connect(clear, &QPushButton::clicked, this, [this] {
+        osidebug_io_events_clear(m_dbg);
+        refresh();
+    });
+    head->addWidget(clear);
+    v->addLayout(head);
+    m_writes = dbgui::monoView();
+    v->addWidget(m_writes, 1);
 }
 
 void SoundTab::refresh()
 {
-    osidebug_io io;
+    osidebug_io io = {};
     osidebug_io_get(m_dbg, &io);
-    const int mode = io.sound_mode & 3;
-    m_sound->setText(QStringLiteral("Mode %1: %2.  Level %3.  Forced on: %4.\n%5 mode changes and %6 samples since power-on.")
-                         .arg(mode).arg(QString::fromLatin1(kSoundModes[mode])).arg(io.sound_level)
-                         .arg(yesNo(io.sound_forced)).arg(io.sound_changes).arg((qulonglong)io.audio_samples));
-    m_meter->set(io.sound_level, io.sound_forced != 0);
-    static osidebug_sound_event ev[256];
-    const int ne = osidebug_sound_events(m_dbg, ev, 256);
-    QString modes;
-    for (int i = 0; i < ne; ++i)
-        modes += QStringLiteral("frame %1  PC $%2  %3 → %4\n").arg(ev[i].frame, 5).arg(hx(ev[i].pc, 4),
-                     QString::fromLatin1(kSoundModes[ev[i].old_mode & 3]), QString::fromLatin1(kSoundModes[ev[i].mode & 3]));
-    if (!ne) modes = QStringLiteral("(no mode change since the debugger attached)\n");
-    dbgui::setText(m_modes, modes, dbgui::atEnd(m_modes));
+    m_sound->setText(QStringLiteral("DAC %1, value $%2 (%3).   630 tone %4, divisor $%5, %6 Hz, $F7E0 = $%7.\n%8 samples "
+                                    "since power-on.")
+                         .arg(io.dac_on ? QStringLiteral("on") : QStringLiteral("off"), hx(io.dac_value, 2))
+                         .arg(io.dac_value).arg(io.tone_on ? QStringLiteral("on") : QStringLiteral("off"),
+                                                hx(io.tone_div, 2)).arg(io.tone_hz).arg(hx(io.ctl630, 2))
+                         .arg((qulonglong)io.audio_samples));
+    m_meter->set(io.dac_value, io.tone_on != 0);
+    static osidebug_io_event ev[300];
+    const int ne = osidebug_io_events(m_dbg, ev, 300);
+    QString text;
+    for (int i = 0; i < ne; ++i) {
+        const uint16_t a = ev[i].addr;
+        if (a != 0xDF00 && a != 0xD800 && a != 0xF7C0 && a != 0xF7E0) continue;
+        if (!ev[i].is_write) continue;
+        text += QStringLiteral("frame %1  PC $%2  $%3 <- $%4\n").arg(ev[i].frame, 5).arg(hx(ev[i].pc, 4), hx(a, 4),
+                    hx(ev[i].value, 2));
+    }
+    if (text.isEmpty()) text = QStringLiteral("(no sound writes since the debugger attached)\n");
+    dbgui::setText(m_writes, text, dbgui::atEnd(m_writes));
 }
 
-/* ---- Cart & I/O ------------------------------------------------------------------------- */
+/* ---- Card & I/O ------------------------------------------------------------------------- */
 
-CartIoTab::CartIoTab(osidebug *debugger, QWidget *parent) : QWidget(parent), m_dbg(debugger)
+CardIoTab::CardIoTab(osidebug *debugger, QWidget *parent) : QWidget(parent), m_dbg(debugger)
 {
     auto *root = new QVBoxLayout(this);
 
-    /* the lamps and the ports on top, in a box that scrolls sideways rather
-     * than widen the window */
+    /* the matrix and the registers on top, in a box that scrolls sideways
+     * rather than widen the window */
     auto *top = new QWidget;
     auto *th = new QHBoxLayout(top);
-    auto *pads = new QGroupBox(QStringLiteral("Controllers and panel"));
-    auto *pv = new QVBoxLayout(pads);
-    const QStringList contacts = { QStringLiteral("RIGHT"), QStringLiteral("LEFT"), QStringLiteral("BACK"),
-                                   QStringLiteral("FORWARD"), QStringLiteral("CCW"), QStringLiteral("CW"),
-                                   QStringLiteral("PULL"), QStringLiteral("PUSH") };
-    m_pad[0] = new ContactsWidget(QStringLiteral("Player 1: the right controller (CPU port 1)"), contacts);
-    m_pad[1] = new ContactsWidget(QStringLiteral("Player 2: the left controller (CPU port 4)"), contacts);
-    m_panel = new ContactsWidget(QStringLiteral("The console's panel (port 0)"),
-                                 { QStringLiteral("1 TIME"), QStringLiteral("2 MODE"), QStringLiteral("3 HOLD"),
-                                   QStringLiteral("4 START"), QStringLiteral("RESET") });
-    pv->addWidget(m_pad[0]);
-    pv->addWidget(m_pad[1]);
-    pv->addWidget(m_panel);
-    pv->addWidget(dbgui::dimLabel(QStringLiteral("Lit: held. The CPU reads the controllers active low, and only "
-                                                 "while port 0 bit 6 is clear.")));
-    th->addWidget(pads);
+    auto *keys = new QGroupBox(QStringLiteral("Keyboard matrix ($DF00)"));
+    auto *kv = new QVBoxLayout(keys);
+    m_matrix = new KeyMatrixWidget;
+    kv->addWidget(m_matrix);
+    kv->addWidget(dbgui::dimLabel(QStringLiteral("Lit: held. A row is selected by a 0 in its bit of $DF00 (►); a held "
+                                                 "key reads as a 0 in its column. Row 7 and row 4 carry the "
+                                                 "joysticks.")));
+    th->addWidget(keys);
 
-    auto *ports = new QGroupBox(QStringLiteral("Ports"));
-    auto *qv = new QVBoxLayout(ports);
-    m_ports = new QLabel;
-    m_ports->setFont(dbgui::monoFont(m_ports->font()));
-    m_ports->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    qv->addWidget(m_ports);
-    m_ram = new QLabel;
-    m_ram->setFont(dbgui::monoFont(m_ram->font()));
-    qv->addWidget(m_ram);
-    qv->addStretch(1);
-    th->addWidget(ports);
+    auto *regs = new QGroupBox(QStringLiteral("Registers"));
+    auto *rv = new QVBoxLayout(regs);
+    m_regs = new QLabel;
+    m_regs->setFont(dbgui::monoFont(m_regs->font()));
+    m_regs->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    rv->addWidget(m_regs);
+    rv->addStretch(1);
+    th->addWidget(regs);
     th->addStretch(1);
     auto *topScroll = new QScrollArea;
     topScroll->setWidget(top);
@@ -200,35 +210,16 @@ CartIoTab::CartIoTab(osidebug *debugger, QWidget *parent) : QWidget(parent), m_d
     topScroll->setFixedHeight(top->sizeHint().height() + topScroll->horizontalScrollBar()->sizeHint().height() + 4);
     root->addWidget(topScroll);
 
-    /* the cartridge, the mailbox and its events, the I/O log */
+    /* the card and the memory map, the I/O log */
     auto *split = new QSplitter(Qt::Horizontal);
     m_text = dbgui::monoView();
     split->addWidget(m_text);
-
-    auto *middle = new QSplitter(Qt::Vertical);
-    auto *mtop = new QWidget;
-    auto *mv = new QVBoxLayout(mtop);
-    mv->setContentsMargins(0, 0, 0, 0);
-    mv->addWidget(dbgui::titleLabel(QStringLiteral("The mailbox, $F800-$FFFF")));
-    m_mailbox = dbgui::monoView();
-    mv->addWidget(m_mailbox, 1);
-    auto *mbottom = new QWidget;
-    auto *bv = new QVBoxLayout(mbottom);
-    bv->setContentsMargins(0, 0, 0, 0);
-    bv->addWidget(dbgui::titleLabel(QStringLiteral("Cartridge events")));
-    m_events = dbgui::monoView();
-    bv->addWidget(m_events, 1);
-    middle->addWidget(mtop);
-    middle->addWidget(mbottom);
-    middle->setStretchFactor(0, 3);
-    middle->setStretchFactor(1, 2);
-    split->addWidget(middle);
 
     auto *logBox = new QWidget;
     auto *lv = new QVBoxLayout(logBox);
     lv->setContentsMargins(0, 0, 0, 0);
     auto *head = new QHBoxLayout;
-    head->addWidget(dbgui::titleLabel(QStringLiteral("I/O log: every port access")), 1);
+    head->addWidget(dbgui::titleLabel(QStringLiteral("I/O log: every register access")), 1);
     auto *clear = new QPushButton(QStringLiteral("Clear"));
     connect(clear, &QPushButton::clicked, this, [this] {
         osidebug_io_events_clear(m_dbg);
@@ -240,155 +231,83 @@ CartIoTab::CartIoTab(osidebug *debugger, QWidget *parent) : QWidget(parent), m_d
     lv->addWidget(m_log, 1);
     split->addWidget(logBox);
     split->setStretchFactor(0, 3);
-    split->setStretchFactor(1, 3);
-    split->setStretchFactor(2, 2);
+    split->setStretchFactor(1, 2);
     split->setChildrenCollapsible(false);
     root->addWidget(split, 1);
 }
 
-void CartIoTab::refresh()
+void CardIoTab::refresh()
 {
     refreshIo();
-    refreshCart();
+    refreshCard();
 }
 
-void CartIoTab::refreshIo()
+void CardIoTab::refreshIo()
 {
-    osidebug_io io;
-    osidebug_video v;
+    osidebug_io io = {};
+    osidebug_video v = {};
     osidebug_io_get(m_dbg, &io);
     osidebug_video_get(m_dbg, &v);
 
-    m_pad[0]->set(io.controller[0]);
-    m_pad[1]->set(io.controller[1]);
-    m_panel->set((io.panel & 0xF) | (io.reset_held ? 0x10u : 0u));
+    m_matrix->set(io.matrix, io.row_select);
 
-    /* the latch the CPU last wrote, its complement (what the hardware wires),
-     * what the CPU would read now, and what the latch means */
-    static const char *const kSoundNames[4] = { "off", "1 kHz", "500 Hz", "120 Hz" };
-    QString p = QStringLiteral("port  latch  ~latch  reads   decoded\n");
-    p += QStringLiteral("  0   $%1    $%2    $%3    strobe %4, controllers %5, panel latch %6\n")
-             .arg(hx(v.port0, 2), hx((~v.port0) & 0xFF, 2), hx(v.in0, 2), v.strobe ? "up" : "down",
-                  v.controllers_enabled ? "read" : "off").arg(v.panel_latch);
-    p += QStringLiteral("  1   $%1    $%2    $%3    colour value %4\n")
-             .arg(hx(v.port1, 2), hx((~v.port1) & 0xFF, 2), hx(v.in1, 2)).arg(v.value);
-    p += QStringLiteral("  4   $%1    $%2    $%3    column %4\n")
-             .arg(hx(v.port4, 2), hx((~v.port4) & 0xFF, 2), hx(v.in4, 2)).arg(v.col);
-    p += QStringLiteral("  5   $%1    $%2    $%3    row %4, sound %5\n")
-             .arg(hx(v.port5, 2), hx((~v.port5) & 0xFF, 2), hx(v.in5, 2)).arg(v.row)
-             .arg(QString::fromLatin1(kSoundNames[v.sound_mode & 3]));
-    p += QStringLiteral("RESET %1").arg(io.reset_held ? QStringLiteral("held") : QStringLiteral("up"));
-    m_ports->setText(p);
-    if (io.has_2102)
-        m_ram->setText(QStringLiteral("2102 RAM: ports $%1/$%2, address latch $%3, bit at it %4")
-                           .arg(hx(io.ram_port, 2), hx(io.ram_port + 1, 2), hx(io.ram_addr, 3)).arg(io.ram_bit));
+    QString p;
+    p += QStringLiteral("$DF00 row select  $%1  reads $%2\n").arg(hx(io.row_select, 2), hx(io.reads_as, 2));
+    p += QStringLiteral("SHIFT LOCK       %1\n").arg(io.shift_lock ? QStringLiteral("latched") : QStringLiteral("off"));
+    p += QStringLiteral("BREAK            %1\n").arg(io.break_held ? QStringLiteral("held") : QStringLiteral("up"));
+    p += QStringLiteral("$D800 control    $%1  %2 x %3%4%5\n").arg(hx(v.d800, 2)).arg(v.cols).arg(v.rows)
+             .arg(v.color_on ? QStringLiteral(", colour") : QString(),
+                  v.dac_on ? QStringLiteral(", DAC on") : QString());
+    p += QStringLiteral("Cassette ACIA $F000  CR $%1  SR $%2  RDR $%3  TDR $%4  %5 baud\n")
+             .arg(hx(io.acia_cr, 2), hx(io.acia_sr, 2), hx(io.acia_rdr, 2), hx(io.acia_tdr, 2)).arg(io.baud);
+    if (io.tape_playing)
+        p += QStringLiteral("Tape            playing %1 / %2\n").arg(io.tape_pos).arg(io.tape_len);
+    else if (io.tape_recording)
+        p += QStringLiteral("Tape            recording, %1 bytes\n").arg(io.tape_recorded);
     else
-        m_ram->setText(QStringLiteral("2102 RAM: (the cartridge has none)"));
+        p += QStringLiteral("Tape            stopped%1\n")
+                 .arg(io.tape_recorded ? QStringLiteral(", %1 bytes recorded").arg(io.tape_recorded) : QString());
+    m_regs->setText(p.trimmed());
 
     static osidebug_io_event ioe[300];
     const int n = osidebug_io_events(m_dbg, ioe, 300);
     QString t;
     for (int i = 0; i < n; ++i)
-        t += QStringLiteral("frame %1  PC $%2  %3 port $%4 %5 $%6\n").arg(ioe[i].frame, 5).arg(hx(ioe[i].pc, 4),
-                 ioe[i].is_write ? QStringLiteral("OUT") : QStringLiteral("IN "), hx(ioe[i].port, 2),
+        t += QStringLiteral("frame %1  PC $%2  %3 $%4 %5 $%6\n").arg(ioe[i].frame, 5).arg(hx(ioe[i].pc, 4),
+                 ioe[i].is_write ? QStringLiteral("WR") : QStringLiteral("RD"), hx(ioe[i].addr, 4),
                  ioe[i].is_write ? QStringLiteral("<-") : QStringLiteral("->"), hx(ioe[i].value, 2));
-    if (!n) t = QStringLiteral("(no port accesses since the debugger attached)\n");
+    if (!n) t = QStringLiteral("(no register accesses since the debugger attached)\n");
     dbgui::setText(m_log, t, dbgui::atEnd(m_log));
 }
 
-void CartIoTab::refreshCart()
+void CardIoTab::refreshCard()
 {
-    osidebug_cart c;
+    osidebug_card c = {};
     char info[256] = "";
-    osidebug_cart_get(m_dbg, &c);
-    osidebug_cart_info(m_dbg, info, sizeof info);
+    osidebug_card_get(m_dbg, &c);
+    osidebug_card_info(m_dbg, info, sizeof info);
     QString t = QString::fromUtf8(info) + QStringLiteral("\n\n");
     if (!c.present) {
-        dbgui::setText(m_text, t + memoryMap(m_dbg));
-        dbgui::setText(m_mailbox, QString());
-        dbgui::setText(m_events, QString());
+        dbgui::setText(m_text, t + QStringLiteral("(no FujiNet card)\n") + memoryMap(m_dbg));
         return;
     }
-    const QString type = QString::fromUtf8(c.type_name ? c.type_name : "?");
-    const bool fuji = type.contains(QStringLiteral("FujiNet"), Qt::CaseInsensitive);
-    t += QStringLiteral("Cartridge      %1\n").arg(type);
-    if (!fuji) {
-        if (c.softlist_name && c.softlist_name[0])
-            t += QStringLiteral("Software list  %1\n").arg(QString::fromUtf8(c.softlist_name));
-        if (c.description && c.description[0])
-            t += QStringLiteral("Description    %1\n").arg(QString::fromUtf8(c.description));
-        t += QStringLiteral("ROM            %1 bytes, CRC-32 %2\n").arg(c.rom_size).arg(hx(c.rom_crc, 8));
-        t += QStringLiteral("RAM            %1\n").arg(c.ram_size ? QStringLiteral("%1 %2").arg(c.ram_size)
-                                                                       .arg(c.ram_size == 1024 ? "bits (a 2102)" : "bytes")
-                                                                    : QStringLiteral("none"));
-        if (c.bank || c.half)
-            t += QStringLiteral("Bank           %1, half %2\n").arg(c.bank).arg(c.half);
-        dbgui::setText(m_text, t + memoryMap(m_dbg));
-        dbgui::setText(m_mailbox, QStringLiteral("(not a FujiNet cartridge: it has no mailbox)"));
-        dbgui::setText(m_events, QStringLiteral("(a Videocart reports no events)"));
-        return;
-    }
-    t += QStringLiteral("Link           %1%2\n").arg(c.link_up ? "up" : "down", c.link_off ? " (switched off)" : "");
-    t += QStringLiteral("Mailbox        %1\n").arg(c.mailbox ? "open (a FujiNet app: a socket and fujimail)" : "closed");
-    t += QStringLiteral("App live       %1   booted game %2\n").arg(yesNo(c.app_live), yesNo(c.booted_game));
-    t += QStringLiteral("Live image     %1 bytes, CRC-32 %2\n").arg(c.live_size).arg(hx(c.live_crc, 8));
-    t += QStringLiteral("Staged         %1%2\n")
-             .arg(c.staged_size ? QStringLiteral("%1 bytes, CRC-32 %2, %3").arg(c.staged_size).arg(hx(c.staged_crc, 8),
-                                       c.staged_app ? QStringLiteral("an app%1").arg(c.staged_mailbox ? QStringLiteral(" claiming the mailbox") : QString())
-                                                    : QStringLiteral("a game"))
-                                : QStringLiteral("nothing"),
-                  c.armed ? "  (armed: swaps at the cartridge's next swap point)" : "");
-    t += QStringLiteral("Swaps          %1\n").arg(c.swaps);
-    t += QStringLiteral("Pages          %1%2\n").arg(c.npages)
-             .arg(c.npages > 0 ? (c.page >= 0 ? QStringLiteral(", page %1 at $4800").arg(c.page) : QStringLiteral(", none selected")) : QString());
-    t += QStringLiteral("Boot           state %1, %2%, error %3\n").arg(c.boot_state).arg(c.boot_pct).arg(c.boot_err);
-
-    /* $FC00-$FC0F as the console reads it */
-    const uint8_t *s = c.status_page;
-    t += QStringLiteral("\nStatus page $FC00-$FC0F\n");
-    t += QStringLiteral("  $FC00 ACKSEQ      $%1\n").arg(hx(s[0], 2));
-    t += QStringLiteral("  $FC01 STATUS      $%1  (%2%3)\n").arg(hx(s[1], 2), s[1] & 1 ? "link up" : "link down", s[1] & 2 ? ", busy" : "");
-    t += QStringLiteral("  $FC02 ERR         $%1\n").arg(hx(s[2], 2));
-    t += QStringLiteral("  $FC03 REPLY_CMD   $%1  (%2)\n").arg(hx(s[3], 2), s[3] == 0x06 ? "ACK" : s[3] == 0x15 ? "NAK" : "-");
-    t += QStringLiteral("  $FC04 RXLEN       %1\n").arg(s[4] | (s[5] << 8));
-    t += QStringLiteral("  $FC06 BOOT_STATE  %1\n").arg(s[6]);
-    t += QStringLiteral("  $FC07 BOOT_PCT    %1%\n").arg(s[7]);
-    t += QStringLiteral("  $FC08 BOOT_ERR    %1\n").arg(s[8]);
-    t += QStringLiteral("  $FC09 MAGIC       %1%2\n").arg(QChar(s[9] >= 0x20 && s[9] < 0x7F ? s[9] : '.'),
-                                                         QChar(s[10] >= 0x20 && s[10] < 0x7F ? s[10] : '.'));
-    t += QStringLiteral("  $FC0B PROTO_VER   %1\n").arg(s[11]);
-    t += QStringLiteral("  $FC0E TICK        $%1  (%2: the 60 Hz count)\n").arg(hx(s[14] | (s[15] << 8), 4)).arg(s[14] | (s[15] << 8));
-    t += QStringLiteral("\nReply: %1 bytes waiting, last error $%2, queue depth %3\n").arg(c.rxlen).arg(hx(c.last_error, 2)).arg(c.queue_depth);
+    t += QStringLiteral("Link           %1\n").arg(c.link_up ? "up" : "down");
+    t += QStringLiteral("RAM blocks     enabled $%1 (bits 0-2 the blocks, bit 3 the floppy)\n").arg(hx(c.enabled, 2));
+    t += QStringLiteral("NVRAM          $%1   DIP switches forced off $%2   CONFIG prefs $%3\n")
+             .arg(hx(c.saved, 2), hx(c.forced_off, 2), hx(c.prefs, 2));
+    t += QStringLiteral("\nFloppy PIA $C000   ORA $%1  DDRA $%2  CRA $%3  ORB $%4  DDRB $%5  CRB $%6  in A $%7\n")
+             .arg(hx(c.pia_ora, 2), hx(c.pia_ddra, 2), hx(c.pia_cra, 2), hx(c.pia_orb, 2), hx(c.pia_ddrb, 2),
+                  hx(c.pia_crb, 2), hx(c.pia_in_a, 2));
+    t += QStringLiteral("Floppy ACIA $C010  CR $%1  SR $%2  RDR $%3\n").arg(hx(c.acia_cr, 2), hx(c.acia_sr, 2), hx(c.acia_rdr, 2));
+    t += QStringLiteral("Drive          %1   head loaded %2   write gate %3\n")
+             .arg(c.drive ? "B" : "A", yesNo(c.head_loaded), yesNo(c.writing));
+    t += QStringLiteral("Tracks         A %1   B %2   track buffered %3\n").arg(c.track[0]).arg(c.track[1]).arg(yesNo(c.track_loaded));
+    t += QStringLiteral("Disks          present $%1   write-protected $%2\n").arg(hx(c.present_mask, 2), hx(c.wprot_mask, 2));
+    t += QStringLiteral("Index          %1   %2 us into the revolution   slot %3\n")
+             .arg(c.index ? QStringLiteral("hole under the sensor") : QStringLiteral("no hole")).arg(c.rev_pos_us)
+             .arg(c.slot >= 0 ? QString::number(c.slot) : QStringLiteral("in the hole"));
+    t += QStringLiteral("\nPipe $C200     STATUS $%1  %2 bytes waiting  %3 queued by PUTC  TICK $%4\n")
+             .arg(hx(c.pipe_status, 2)).arg(c.pipe_avail).arg(c.pipe_tx).arg(hx(c.tick, 2));
+    t += QStringLiteral("Link state     %1\n").arg(QString::fromLatin1(c.link_state >= 0 && c.link_state < 3 ? kLinkStates[c.link_state] : "?"));
     dbgui::setText(m_text, t + memoryMap(m_dbg));
-
-    QString dump;
-    for (unsigned row = 0; row < sizeof c.mailbox_page / 16; ++row) {
-        dump += QStringLiteral("$%1  ").arg(hx(0xF800 + row * 16, 4));
-        QString ascii;
-        for (unsigned col = 0; col < 16; ++col) {
-            const uint8_t b = c.mailbox_page[row * 16 + col];
-            dump += hx(b, 2) + QLatin1Char(' ');
-            ascii += b >= 0x20 && b < 0x7F ? QChar(b) : QLatin1Char('.');
-        }
-        dump += QStringLiteral(" ") + ascii + QLatin1Char('\n');
-    }
-    dbgui::setText(m_mailbox, dump);
-
-    static osidebug_cart_event ev[200];
-    const int n = osidebug_cart_events(m_dbg, ev, 200);
-    QString evs;
-    for (int i = 0; i < n; ++i) {
-        const osidebug_cart_event &e = ev[i];
-        QString what;
-        switch (e.kind) {
-        case 1: what = QStringLiteral("REG  $%1 = $%2").arg(hx(e.reg, 2), hx(e.value, 2)); break;
-        case 2: what = QStringLiteral("TX   $%1").arg(hx(e.value, 2)); break;
-        case 3: what = QStringLiteral("BANK page %1").arg(e.value); break;
-        case 4: what = QStringLiteral("SWAP"); break;
-        default: what = QStringLiteral("?    kind %1").arg(e.kind); break;
-        }
-        evs += QStringLiteral("frame %1  PC $%2  %3\n").arg(e.frame, 5).arg(hx(e.pc, 4), what);
-    }
-    if (!n) evs = QStringLiteral("(no events since the debugger attached)\n");
-    dbgui::setText(m_events, evs, dbgui::atEnd(m_events));
 }

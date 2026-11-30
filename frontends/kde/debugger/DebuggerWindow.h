@@ -1,8 +1,8 @@
 /*
- * Debugger window (Qt6 Widgets) over the Fairchild F8 / Channel F video
- * debugger engine, via core/include/osidebug.h. Mirrors the other frontends
- * tab for tab, and the Studio II / SMS / Astrocade KDE debuggers' design: a
- * QTabWidget under a toolbar, the registers in a strip under the tabs.
+ * Debugger window (Qt6 Widgets) over the 6502 / Challenger 1P debugger
+ * engine, via core/include/osidebug.h. Mirrors the other frontends tab for
+ * tab, and the sibling KDE debuggers' design: a QTabWidget under a toolbar, the
+ * registers in a strip under the tabs.
  *
  * The engine is attached while the window is shown (which stops the
  * machine, as on every sibling) and detached when it is hidden, which lets
@@ -36,9 +36,8 @@ extern "C" {
 
 class VideoTab;
 
-class CartIoTab;
+class CardIoTab;
 class QScrollArea;
-class ScratchPanel;
 class SoundTab;
 
 class DebuggerWindow : public QMainWindow {
@@ -79,7 +78,7 @@ private:
     void refreshVideo(bool force);
     void refreshBps();
     void refreshWatches(bool force);
-    void refreshCart();
+    void refreshCard();
     void refreshSound();
     void refreshHist(int idx, bool force);
     void refreshSymbols(bool force);
@@ -106,7 +105,6 @@ private:
     void addBreakpoint();
     void breakAt();
     void setReg(int reg);
-    void setKDepth();
     void memGoto();
     void memSearch(bool backward);
     void showInMemory(int space, uint32_t lo, uint32_t hi);
@@ -122,7 +120,7 @@ private:
     void watchBreak(int index);
     void memWrite();
     void jumpTo();
-    void loadSymbols(bool fromFile);
+    void loadSymbols();
     void clearSymbols();
     void save(const char *kind, const QString &title, const QString &file);
     int visibleRows() const;
@@ -150,20 +148,16 @@ private:
     QStringList m_history;
     int m_historyPos = 0;
 
-    /* registers strip: m_reg is indexed by osidebug_reg (K depth has no
-     * register of its own: it is r59 and has an entry beside them) */
+    /* registers strip: m_reg is indexed by osidebug_reg */
     QLineEdit *m_reg[OSI_REG_COUNT] = {};
-    QLineEdit *m_kdepth = nullptr;
-    QCheckBox *m_flag[5] = {};          /* S C Z O ICB */
+    QCheckBox *m_flag[7] = {};          /* N V B D I Z C */
     QLabel *m_opcode = nullptr;
     QLabel *m_beam = nullptr;
 
-    /* memory: the space chosen (PROG, SCRATCH, VRAM, CART, IO), 16 bytes a row */
+    /* memory: the space chosen (CPU, VRAM, COLOR, CARD), 16 bytes a row */
     QComboBox *m_memSpace = nullptr;
     QPlainTextEdit *m_mem = nullptr;
     QLabel *m_memTitle = nullptr;
-    QScrollArea *m_scratchScroll = nullptr;
-    ScratchPanel *m_scratch = nullptr;  /* beside the dump while SCRATCH is the space */
     QLineEdit *m_memGoto = nullptr, *m_memAddr = nullptr, *m_memVal = nullptr;
     bool m_hl = false;                  /* a range is highlighted in the dump */
     int m_hlSpace = 0;
@@ -202,8 +196,8 @@ private:
     QTableWidget *m_wtTable = nullptr;
     unsigned m_wtGen = ~0u;
 
-    /* cart and I/O, sound */
-    CartIoTab *m_cartIo = nullptr;
+    /* card and I/O, sound */
+    CardIoTab *m_cardIo = nullptr;
     SoundTab *m_soundTab = nullptr;
 
     /* symbols */

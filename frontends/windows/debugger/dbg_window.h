@@ -1,5 +1,5 @@
 /*
- * The Win32 debugger window over the CDP1802 / CDP1861 debugger engine
+ * The Win32 debugger window over the 6502 / Challenger 1P debugger engine
  * (osidebug.h).
  *
  * Copyright (C) 2026 Thomas Cherryhomes

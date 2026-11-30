@@ -54,6 +54,8 @@
 
 /* The status bar's first part: the FujiNet link dot. */
 #define DOT_PART_W 22
+/* the other parts, in 96-dpi units, from the right: paste, tape, keys, SHIFT LOCK */
+enum { PART_DOT, PART_TEXT, PART_SHIFT, PART_KEYS, PART_TAPE, PART_PASTE, PART_COUNT };
 
 #ifndef WM_DPICHANGED
 #define WM_DPICHANGED 0x02E0
@@ -61,31 +63,24 @@
 
 static osisession *g_session;
 static HWND g_hwnd, g_display, g_statusbar;
-static int g_aspect = 1, g_smooth = 0, g_fullscreen = 0;    /* the TV's 4:3 on */
+static int g_aspect = 1, g_smooth = 0, g_fullscreen = 0;    /* the TV's shape on */
+static int g_area = -1;          /* the display area the window was last sized for */
 static WINDOWPLACEMENT g_placement;
 static int g_sysact_down[OSI_SYSACT_COUNT];
 static unsigned g_pad_generation;
-static char g_notice[160];
+static char g_notice[640];
 static DWORD g_notice_until;
 static HBRUSH g_accent_brush;
-static int g_bios_alert;         /* needs_bios as last seen: alert once per rise */
-static int g_importing;          /* Import Cartridge to SD is up: its Help button is ours */
+static int g_importing;          /* Import Disk to SD is up: its Help button is ours */
 
 static void update_status(void);
 static void sync_menu_checks(void);
 static void layout_children(void);
+static void layout_status_parts(void);
 
 /* ---- small helpers -------------------------------------------------------- */
 
 static int S(int v) { return osi_scale(v, osi_window_dpi(g_hwnd)); }
-
-static const char *base_name(const char *p)
-{
-    const char *s = strrchr(p, '\\');
-    const char *t = strrchr(p, '/');
-    if (t && (!s || t > s)) s = t;
-    return s ? s + 1 : p;
-}
 
 static int env_on(const char *name)
 {
@@ -100,64 +95,6 @@ static void notice(const char *text)
     update_status();
 }
 
-/* The task dialog's Help button (a third button that does not close it). */
-#define ASK_YES  1001
-#define ASK_NO   1002
-#define ASK_HELP 1003
-
-static HRESULT CALLBACK ask_callback(HWND dlg, UINT note, WPARAM wp, LPARAM lp, LONG_PTR ref)
-{
-    (void)lp;
-    if (note == TDN_BUTTON_CLICKED && wp == ASK_HELP) {
-        osi_help_show(dlg, (const char *)ref);
-        return S_FALSE;
-    }
-    return S_OK;
-}
-
-/* A question with two buttons of our own words, and a Help button that opens
- * the help context (when not NULL). Task dialogs need the version 6 common
- * controls (the manifest asks for them); looked up rather than imported, so
- * a process without them still gets a plain Yes/No. 1 for the first button. */
-static int ask(HWND owner, const char *text, const char *title, const char *yes, const char *no,
-               const char *help)
-{
-    typedef HRESULT (WINAPI *task_fn)(const TASKDIALOGCONFIG *, int *, int *, BOOL *);
-    HMODULE cc = LoadLibraryA("comctl32.dll");
-    task_fn fn = cc ? (task_fn)(void (*)(void))GetProcAddress(cc, "TaskDialogIndirect") : NULL;
-    if (fn) {
-        wchar_t *wt = osi_wide_dup(text), *wc = osi_wide_dup(title);
-        wchar_t *wy = osi_wide_dup(yes), *wn = osi_wide_dup(no), *wh = osi_wide_dup("Help");
-        TASKDIALOG_BUTTON buttons[3];
-        TASKDIALOGCONFIG cfg;
-        int chosen = 0;
-        HRESULT hr;
-        memset(&cfg, 0, sizeof cfg);
-        buttons[0].nButtonID = ASK_YES;
-        buttons[0].pszButtonText = wy;
-        buttons[1].nButtonID = ASK_NO;
-        buttons[1].pszButtonText = wn;
-        buttons[2].nButtonID = ASK_HELP;
-        buttons[2].pszButtonText = wh;
-        cfg.cbSize = sizeof cfg;
-        cfg.hwndParent = owner;
-        cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION;
-        cfg.pszWindowTitle = wc;
-        cfg.pszMainIcon = TD_INFORMATION_ICON;
-        cfg.pszContent = wt;
-        cfg.cButtons = help ? 3 : 2;
-        cfg.pButtons = buttons;
-        cfg.nDefaultButton = ASK_YES;
-        cfg.pfCallback = ask_callback;
-        cfg.lpCallbackData = (LONG_PTR)help;
-        hr = fn(&cfg, &chosen, NULL, NULL);
-        free(wt); free(wc); free(wy); free(wn); free(wh);
-        if (SUCCEEDED(hr))
-            return chosen == ASK_YES;
-    }
-    return osi_message(owner, text, title, MB_ICONINFORMATION | MB_YESNO) == IDYES;
-}
-
 /* ---- layout: picture, status bar --------------------------------------- */
 
 static int statusbar_height(void)
@@ -166,6 +103,34 @@ static int statusbar_height(void)
     if (!g_statusbar || !IsWindowVisible(g_statusbar)) return 0;
     GetWindowRect(g_statusbar, &r);
     return r.bottom - r.top;
+}
+
+/* The status bar's parts, right-aligned: dot, text, SHIFT LOCK, key mode,
+ * tape, paste progress. */
+static void layout_status_parts(void)
+{
+    RECT rc;
+    int right[PART_COUNT], x, dpi;
+    if (!g_statusbar) return;
+    GetClientRect(g_hwnd, &rc);
+    dpi = osi_window_dpi(g_hwnd);
+    x = rc.right - osi_scale(24, dpi);               /* the size grip */
+    right[PART_PASTE] = x;
+    x -= osi_scale(120, dpi);  right[PART_TAPE] = x;
+    x -= osi_scale(170, dpi);  right[PART_KEYS] = x;
+    x -= osi_scale(80, dpi);   right[PART_SHIFT] = x;
+    x -= osi_scale(90, dpi);   right[PART_TEXT] = x;
+    right[PART_DOT] = osi_scale(DOT_PART_W, dpi);
+    if (right[PART_TEXT] < right[PART_DOT] + osi_scale(120, dpi)) {
+        /* too narrow for everything: the text keeps what is left */
+        int base = right[PART_DOT] + osi_scale(120, dpi);
+        right[PART_TEXT] = base;
+        right[PART_SHIFT] = base + osi_scale(90, dpi);
+        right[PART_KEYS] = right[PART_SHIFT] + osi_scale(80, dpi);
+        right[PART_TAPE] = right[PART_KEYS] + osi_scale(170, dpi);
+        right[PART_PASTE] = right[PART_TAPE] + osi_scale(120, dpi);
+    }
+    SendMessageA(g_statusbar, SB_SETPARTS, PART_COUNT, (LPARAM)right);
 }
 
 /* The picture fills the client area above the status bar. */
@@ -199,8 +164,8 @@ static void restart_session(void)
 static void run_sysaction(int sa)
 {
     switch (sa) {
-    case OSI_SYSACT_RESET_CONFIG:
-        osisession_sysaction(g_session, sa);
+    case OSI_SYSACT_POWER_CYCLE:
+        restart_session();
         break;
     case OSI_SYSACT_DEBUG_STOP:
         /* Showing the debugger attaches it, and attaching stops the machine. */
@@ -210,100 +175,96 @@ static void run_sysaction(int sa)
     }
 }
 
-/* The ROMs changed under a console that was missing some: what the machine
- * is missing is a snapshot taken at power-up, so the session restarts to see
- * the new ones -- the cartridge it runs again, or CONFIG. */
-static void apply_new_roms(unsigned was_missing)
+/* SHIFT LOCK is a latch: a press toggles it. */
+static void toggle_shift_lock(void)
 {
-    osi_prefs_roms_changed();
-    if (was_missing)
-        restart_session();
-    osi_controllers_window_refresh();
-    update_status();
+    osisession_press(g_session, OSI_TARGET_SHIFT_LOCK, 1);
+    osisession_press(g_session, OSI_TARGET_SHIFT_LOCK, 0);
 }
 
-/* Import BIOS from the menu, Preferences or an alert: files or a folder.
- * Returns 1 when something was imported. */
-static int import_bios(HWND owner, int folder)
+/* Dropped files, or one named on the command line: a disk image goes to the
+ * SD folder, a cassette file plays, anything else is copied to the SD folder
+ * for CONFIG to mount. */
+static void load_media(const char *const *paths, int n)
 {
-    const unsigned was_missing = osisession_missing(g_session);
-    const int n = osi_import_bios(owner, g_session, folder);
-    if (n > 0) apply_new_roms(was_missing);
-    return n > 0;
+    char note[600];
+    if (osi_import_dropped(g_hwnd, g_session, paths, n, note, sizeof note) > 0 && note[0])
+        notice(note);
 }
 
-/* A game the console cannot run yet: the session says so and the message
- * names Import BIOS when importing fixes it. */
-static int import_would_fix(const char *err)
-{
-    return err && strstr(err, "Import BIOS") != NULL;
-}
+/* ---- the clipboard ------------------------------------------------------------ */
 
-static void open_cart(const char *path)
+static void copy_screen_text(void)
 {
-    char again[1024];
-    int tries;
-    snprintf(again, sizeof again, "%s", path);
-    for (tries = 0; tries < 3; tries++) {
-        char msg[700];
-        if (osisession_load_cart(g_session, again) == 0) break;
-        snprintf(msg, sizeof msg, "%s", osisession_last_error(g_session));
-        if (!import_would_fix(msg)) {
-            osi_message(g_hwnd, msg, "Could not open", MB_ICONWARNING | MB_OK);
-            break;
+    static char text[16384];
+    wchar_t *wide;
+    size_t n = 0, nl = 0;
+    HGLOBAL mem;
+    int len = osisession_screen_text(g_session, text, sizeof text);
+    if (len <= 0) return;
+    for (const char *p = text; *p; p++) nl += *p == '\n';
+    wide = osi_wide_dup(text);
+    if (!wide) return;
+    mem = GlobalAlloc(GMEM_MOVEABLE, (wcslen(wide) + nl + 1) * sizeof(wchar_t));
+    if (mem) {
+        wchar_t *dst = GlobalLock(mem);
+        for (const wchar_t *p = wide; *p; p++) {
+            if (*p == L'\n') dst[n++] = L'\r';
+            dst[n++] = *p;
         }
-        /* the refused cartridge is tried again once the ROMs are in */
-        if (!ask(g_hwnd, msg, "BIOS needed", "Import BIOS...", "Not Now", "nobios") ||
-            !import_bios(g_hwnd, 0))
-            break;
+        dst[n] = 0;
+        GlobalUnlock(mem);
+        if (OpenClipboard(g_hwnd)) {
+            EmptyClipboard();
+            if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+            CloseClipboard();
+        } else {
+            GlobalFree(mem);
+        }
     }
+    free(wide);
+}
+
+static void paste_clipboard(void)
+{
+    HANDLE h;
+    if (!OpenClipboard(g_hwnd)) return;
+    h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t *w = GlobalLock(h);
+        if (w) {
+            const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+            char *utf8 = n > 0 ? malloc((size_t)n) : NULL;
+            if (utf8) {
+                WideCharToMultiByte(CP_UTF8, 0, w, -1, utf8, n, NULL, NULL);
+                osisession_paste(g_session, utf8);
+                free(utf8);
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+}
+
+/* ---- the cassette -------------------------------------------------------------- */
+
+static void tape_play(void)
+{
+    char path[MAX_PATH];
+    if (!osi_pick_tape(g_hwnd, path, sizeof path)) return;
+    if (osisession_tape_play(g_session, path) != 0)
+        osi_message(g_hwnd, osisession_last_error(g_session), "Could not play", MB_ICONWARNING | MB_OK);
     update_status();
 }
 
-/* A dropped file, or one named on the command line: a ROM (a BIOS, a zip of
- * them) is imported, a cartridge opened, anything else copied to FujiNet's
- * SD folder for CONFIG to mount. */
-static void load_media(const char *path)
+static void tape_save(void)
 {
-    char dest[1024];
-    if (osisession_media_is_rom(path)) {
-        const unsigned was_missing = osisession_missing(g_session);
-        const char *one[1];
-        one[0] = path;
-        if (osi_import_roms(g_hwnd, g_session, one, 1) > 0) apply_new_roms(was_missing);
-        return;
-    }
-    if (osisession_media_is_cartridge(path)) { open_cart(path); return; }
-    if (osisession_import_media(g_session, path, dest, sizeof dest) != 0) {
-        osi_message(g_hwnd, osisession_last_error(g_session), "Import failed", MB_ICONWARNING | MB_OK);
-        return;
-    }
-    osi_message(g_hwnd, "Copied to FujiNet's SD folder. Mount it from the CONFIG client.", "Imported",
-               MB_ICONINFORMATION | MB_OK);
-}
-
-/* The stand-in met a game (CONFIG booted one from the network with no BIOS
- * imported): say so once per occurrence, with the reason, and offer the
- * import, after which the console boots on the real BIOS. Polled from the
- * status timers; the latch keeps the alert from coming back while it is
- * still up (a modal loop lets the timers keep firing). */
-static void poll_needs_bios(void)
-{
-    char why[256], text[640];
-    if (!osisession_needs_bios(g_session)) { g_bios_alert = 0; return; }
-    if (g_bios_alert) return;
-    g_bios_alert = 1;
-    why[0] = '\0';
-    osisession_missing_reason(g_session, why, sizeof why);
-    snprintf(text, sizeof text,
-             "This cartridge needs the Channel F BIOS%s%s%s.\n\n"
-             "Videocarts call routines in the console's BIOS, so only the real one runs them; "
-             "CONFIG and the FujiNet apps run without it.\n\n"
-             "Machine > Import BIOS... adds your own dump.",
-             why[0] ? " (" : "", why, why[0] ? ")" : "");
-    if (!ask(g_hwnd, text, "Needs BIOS", "Import BIOS...", "Not Now", "nobios"))
-        return;
-    import_bios(g_hwnd, 0);
+    char path[MAX_PATH];
+    if (!osi_pick_tape_save(g_hwnd, path, sizeof path)) return;
+    if (osisession_tape_save(g_session, path) != 0)
+        osi_message(g_hwnd, osisession_last_error(g_session), "Could not save", MB_ICONWARNING | MB_OK);
+    else
+        notice("Recording saved");
 }
 
 /* ---- status ------------------------------------------------------------------------- */
@@ -316,43 +277,58 @@ static void set_text_utf8(HWND h, const char *text, int statusbar)
     else SetWindowTextW(h, w);
 }
 
+static void set_part(int part, const char *text)
+{
+    wchar_t w[1024];
+    static char last[PART_COUNT][1024];
+    if (strcmp(last[part], text) == 0) return;
+    snprintf(last[part], sizeof last[part], "%s", text);
+    MultiByteToWideChar(CP_UTF8, 0, text, -1, w, 1024);
+    SendMessageW(g_statusbar, SB_SETTEXTW, (WPARAM)part, (LPARAM)w);
+}
+
 static void update_status(void)
 {
-    char title[512], st[160], line[400], type[96];
-    const char *cart = osisession_cart_path(g_session);
+    char st[160], line[700], tape[96], paste[48];
+    osi_tape_state ts;
+    int pending;
 
     if (!osisession_is_running(g_session)) {
-        snprintf(title, sizeof title, APP_TITLE " \xe2\x80\x94 stopped");
+        set_text_utf8(g_hwnd, APP_TITLE " \xe2\x80\x94 stopped", 0);
         snprintf(st, sizeof st, "stopped");
-        type[0] = '\0';
     } else {
-        osisession_cart_status(g_session, st, sizeof st);
-        osisession_cart_type_name(g_session, type, sizeof type);
-        if (cart && cart[0])
-            snprintf(title, sizeof title, APP_TITLE " \xe2\x80\x94 %s", base_name(cart));
-        else if (osisession_cart_booted_game(g_session))
-            snprintf(title, sizeof title, APP_TITLE " \xe2\x80\x94 booted from FujiNet");
-        else
-            snprintf(title, sizeof title, APP_TITLE " \xe2\x80\x94 CONFIG");
+        set_text_utf8(g_hwnd, APP_TITLE, 0);
+        st[0] = '\0';
+        osisession_card_status(g_session, st, sizeof st);
     }
-    set_text_utf8(g_hwnd, title, 0);
-
     if (!g_statusbar) return;
     /* Part 0 is the link dot, drawn in WM_DRAWITEM from this item data. */
-    SendMessageA(g_statusbar, SB_SETTEXTA, SBT_OWNERDRAW | 0,
-                 (LPARAM)(osisession_cart_link_up(g_session) == 1));
+    SendMessageA(g_statusbar, SB_SETTEXTA, SBT_OWNERDRAW | PART_DOT,
+                 (LPARAM)(osisession_card_link_up(g_session) == 1));
     if (g_notice[0] && GetTickCount() < g_notice_until) {
         snprintf(line, sizeof line, "%s", g_notice);
     } else {
         g_notice[0] = '\0';
-        snprintf(line, sizeof line, "%s%sFujiNet: %s%s", type, type[0] ? " \xe2\x80\x94 " : "", st,
+        snprintf(line, sizeof line, "FujiNet: %s%s", st,
                  osisession_fujinet_external(g_session) ? " (external)"
                  : osisession_fujinet_running(g_session) ? "" : " (runtime not running)");
     }
-    set_text_utf8(g_statusbar, line, 1);
+    set_part(PART_TEXT, line);
+    set_part(PART_SHIFT, osisession_shift_lock(g_session) ? "SHIFT LOCK" : "");
+    set_part(PART_KEYS, osisession_key_mode(g_session) == OSI_KEYMODE_POSITIONAL ? "Positional" : "Typing");
+    osisession_tape_state(g_session, &ts);
+    tape[0] = '\0';
+    if (ts.playing) snprintf(tape, sizeof tape, "Tape: playing %u/%u", (unsigned)ts.pos, (unsigned)ts.len);
+    else if (ts.recording) snprintf(tape, sizeof tape, "Tape: recording %u bytes", (unsigned)ts.recorded);
+    else if (ts.recorded) snprintf(tape, sizeof tape, "Tape: %u bytes recorded", (unsigned)ts.recorded);
+    set_part(PART_TAPE, tape);
+    pending = osisession_paste_pending(g_session);
+    paste[0] = '\0';
+    if (pending > 0) snprintf(paste, sizeof paste, "Pasting: %d left", pending);
+    set_part(PART_PASTE, paste);
 }
 
-/* The link dot: the accent while the cartridge's link to FujiNet is up, grey
+/* The link dot: the accent while the card's link to FujiNet is up, grey
  * otherwise. */
 static void draw_status_dot(const DRAWITEMSTRUCT *di)
 {
@@ -384,104 +360,132 @@ static void poll_gamepads(void)
 
 /* ---- menu ----------------------------------------------------------------------------- */
 
-/* A menu item's label with the key it is bound to after the tab -- read from
- * the bindings each time the menu opens, so a remap in the Controllers window
- * shows here. The key is only a label: there is no accelerator table, so F1
- * and Escape reach the console through the bindings rather than being eaten by
- * the menu. */
-static void bound_item(HMENU m, UINT id, const char *text, int target)
-{
-    char key[32], label[96];
-    const osi_binding b = osisession_binding_get(g_session, target);
-    key[0] = '\0';
-    osisession_keysym_name(b.keysym, key, sizeof key);
-    if (key[0]) snprintf(label, sizeof label, "%s\t%s", text, key);
-    else snprintf(label, sizeof label, "%s", text);
-    ModifyMenuA(m, id, MF_BYCOMMAND | MF_STRING, id, label);
-}
-
-/* The console's own button, RESET, with its bound key; Pause with its check. */
 static void sync_machine_menu(void)
 {
     HMENU m = GetMenu(g_hwnd);
+    osi_tape_state ts;
     if (!m) return;
-    bound_item(m, IDM_RESET, "&Reset", OSI_TARGET_SWITCH(OSI_SW_RESET));
-    {
-        /* Ctrl+R always, and the session action's key (Escape) */
-        char key[32], label[96];
-        const osi_binding b = osisession_binding_get(g_session, OSI_TARGET_SYSACT(OSI_SYSACT_RESET_CONFIG));
-        key[0] = '\0';
-        osisession_keysym_name(b.keysym, key, sizeof key);
-        snprintf(label, sizeof label, "Reset to &CONFIG\tCtrl+R%s%s", key[0] ? ", " : "", key);
-        ModifyMenuA(m, IDM_RESET_CONFIG, MF_BYCOMMAND | MF_STRING, IDM_RESET_CONFIG, label);
-    }
     CheckMenuItem(m, IDM_PAUSE, MF_BYCOMMAND | (osisession_is_paused(g_session) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(m, IDM_SHIFT_LOCK, MF_BYCOMMAND | (osisession_shift_lock(g_session) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuRadioItem(m, IDM_KEYS_TYPING, IDM_KEYS_POSITION,
+                       osisession_key_mode(g_session) == OSI_KEYMODE_POSITIONAL ? IDM_KEYS_POSITION : IDM_KEYS_TYPING,
+                       MF_BYCOMMAND);
+    osisession_tape_state(g_session, &ts);
+    EnableMenuItem(m, IDM_TAPE_STOP, MF_BYCOMMAND | (ts.playing || ts.recording ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(m, IDM_TAPE_SAVE, MF_BYCOMMAND | (ts.recorded && !ts.recording ? MF_ENABLED : MF_GRAYED));
+    EnableMenuItem(m, IDM_TAPE_RECORD, MF_BYCOMMAND | (ts.recording ? MF_GRAYED : MF_ENABLED));
+    EnableMenuItem(m, IDM_PASTE_CANCEL, MF_BYCOMMAND | (osisession_paste_pending(g_session) > 0 ? MF_ENABLED : MF_GRAYED));
 }
 
 static void sync_menu_checks(void)
 {
-    HMENU m = GetMenu(g_hwnd);
-    if (!m) return;
-    CheckMenuItem(m, IDM_TV_ASPECT, MF_BYCOMMAND | (g_aspect ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(m, IDM_SMOOTH, MF_BYCOMMAND | (g_smooth ? MF_CHECKED : MF_UNCHECKED));
+    sync_machine_menu();
 }
 
 static void build_menu(HWND hwnd)
 {
     HMENU bar = CreateMenu();
+    HMENU file = CreatePopupMenu();
+    HMENU tape = CreatePopupMenu();
+    HMENU edit = CreatePopupMenu();
     HMENU machine = CreatePopupMenu();
     HMENU view = CreatePopupMenu();
     HMENU fuji = CreatePopupMenu();
     HMENU help = CreatePopupMenu();
 
-    AppendMenuA(machine, MF_STRING, IDM_OPEN, "&Open Cartridge...\tCtrl+O");
-    AppendMenuA(machine, MF_STRING, IDM_EJECT, "&Eject Cartridge");
-    AppendMenuA(machine, MF_STRING, IDM_IMPORT_SD, "&Import Cartridge to SD...");
-    AppendMenuA(machine, MF_STRING, IDM_OPEN_SD, "Open &SD Folder");
-    AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(machine, MF_STRING, IDM_IMPORT_BIOS, "Import &BIOS...");
-    AppendMenuA(machine, MF_STRING, IDM_IMPORT_FOLDER, "Import BIOS from a &Folder...");
-    AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(tape, MF_STRING, IDM_TAPE_PLAY, "&Play Tape...");
+    AppendMenuA(tape, MF_STRING, IDM_TAPE_RECORD, "&Record");
+    AppendMenuA(tape, MF_STRING, IDM_TAPE_STOP, "S&top");
+    AppendMenuA(tape, MF_STRING, IDM_TAPE_SAVE, "&Save Recording...");
+
+    AppendMenuA(file, MF_STRING, IDM_IMPORT_DISK, "&Import Disk to SD...\tCtrl+Shift+I");
+    AppendMenuA(file, MF_STRING, IDM_OPEN_SD, "Open &SD Folder");
+    AppendMenuA(file, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(file, MF_POPUP, (UINT_PTR)tape, "&Cassette");
+    AppendMenuA(file, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(file, MF_STRING, IDM_EXIT, "E&xit\tCtrl+Shift+Q");
+
+    AppendMenuA(edit, MF_STRING, IDM_COPY_TEXT, "&Copy Screen Text\tCtrl+Shift+C");
+    AppendMenuA(edit, MF_STRING, IDM_PASTE, "&Paste\tCtrl+Shift+V");
+    AppendMenuA(edit, MF_STRING, IDM_PASTE_CANCEL, "Cancel Pa&ste");
+
+    AppendMenuA(machine, MF_STRING, IDM_BREAK, "&Break\tPause");
+    AppendMenuA(machine, MF_STRING, IDM_POWER_CYCLE, "Power &Cycle\tCtrl+Shift+R");
     AppendMenuA(machine, MF_STRING, IDM_PAUSE, "&Pause");
-    AppendMenuA(machine, MF_STRING, IDM_RESET, "&Reset");
-    AppendMenuA(machine, MF_STRING, IDM_RESET_CONFIG, "Reset to &CONFIG\tCtrl+R");
+    AppendMenuA(machine, MF_STRING, IDM_SHIFT_LOCK, "SHIFT &LOCK");
+    AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
+    AppendMenuA(machine, MF_STRING, IDM_KEYS_TYPING, "&Typing keys");
+    AppendMenuA(machine, MF_STRING, IDM_KEYS_POSITION, "P&ositional keys");
     AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
     AppendMenuA(machine, MF_STRING, IDM_SETTINGS, "Pre&ferences...\tCtrl+,");
-    AppendMenuA(machine, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(machine, MF_STRING, IDM_EXIT, "E&xit\tCtrl+Q");
 
     AppendMenuA(view, MF_STRING, IDM_CONTROLLERS, "&Controllers\tF9");
     AppendMenuA(view, MF_STRING, IDM_DEBUGGER, "&Debugger\tF12");
-    AppendMenuA(view, MF_SEPARATOR, 0, NULL);
-    AppendMenuA(view, MF_STRING, IDM_TV_ASPECT, "&TV Aspect");
-    AppendMenuA(view, MF_STRING, IDM_SMOOTH, "&Smooth Scaling");
-    AppendMenuA(view, MF_STRING, IDM_FULLSCREEN, "&Fullscreen\tF11");
+    AppendMenuA(view, MF_STRING, IDM_FULLSCREEN, "&Full Screen\tF11");
 
-    AppendMenuA(fuji, MF_STRING, IDM_FUJINET_CONFIG, "FujiNet &Web UI");
+    AppendMenuA(fuji, MF_STRING, IDM_FUJINET_CONFIG, "Open &Web UI");
     AppendMenuA(fuji, MF_STRING, IDM_FUJINET_LOG, "Console &Log");
+    AppendMenuA(fuji, MF_STRING, IDM_FUJINET_RESTART, "&Restart FujiNet");
 
-    AppendMenuA(help, MF_STRING, IDM_HELP, APP_TITLE " &Help\tCtrl+Shift+H");
+    AppendMenuA(help, MF_STRING, IDM_HELP, APP_TITLE " &Help\tF1");
     AppendMenuA(help, MF_SEPARATOR, 0, NULL);
     AppendMenuA(help, MF_STRING, IDM_ABOUT, "&About " APP_TITLE);
 
+    AppendMenuA(bar, MF_POPUP, (UINT_PTR)file, "&File");
+    AppendMenuA(bar, MF_POPUP, (UINT_PTR)edit, "&Edit");
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)machine, "&Machine");
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)view, "&View");
-    AppendMenuA(bar, MF_POPUP, (UINT_PTR)fuji, "&FujiNet");
+    AppendMenuA(bar, MF_POPUP, (UINT_PTR)fuji, "F&ujiNet");
     AppendMenuA(bar, MF_POPUP, (UINT_PTR)help, "&Help");
     SetMenu(hwnd, bar);
     sync_machine_menu();
-    sync_menu_checks();
 }
 
 /* ---- Preferences glue -------------------------------------------------------------------- */
+
+/* The client size the picture wants for the display area: three times the
+ * frame in height (two for the tallest), at the chosen shape, at dpi. */
+static void picture_size(int dpi, int *cw, int *ch)
+{
+    static const int heights[OSI_AREA_COUNT] = { 192, 224, 256 };
+    const int area = osisession_get_int(g_session, "display_area", 0);
+    const int fh = heights[area >= 0 && area < OSI_AREA_COUNT ? area : 0];
+    const int h = fh * 3 <= 672 ? fh * 3 : fh * 2;
+    int num = 4, den = 3;
+    osisession_display_aspect(area, !g_aspect, &num, &den);
+    *cw = osi_scale((int)((double)h * num / (den ? den : 1) + 0.5), dpi);
+    *ch = osi_scale(h, dpi);
+}
+
+/* The window follows a new display area: its client becomes the picture's
+ * size again (not when it is full screen, maximized or minimized). */
+static void resize_for_picture(void)
+{
+    int cw, ch;
+    SIZE outer;
+    RECT r;
+    if (g_fullscreen || IsZoomed(g_hwnd) || IsIconic(g_hwnd)) return;
+    picture_size(osi_window_dpi(g_hwnd), &cw, &ch);
+    outer = osi_outer_size(g_hwnd, cw, ch + statusbar_height(), TRUE);
+    GetWindowRect(g_hwnd, &r);
+    SetWindowPos(g_hwnd, NULL, r.left, r.top, outer.cx, outer.cy, SWP_NOZORDER | SWP_NOACTIVATE);
+}
 
 /* The picture options live in the settings: Preferences writes them and says
  * so. */
 static void read_display_settings(void)
 {
-    g_aspect = osisession_get_int(g_session, "aspect", 0) == 0;
+    const int area = osisession_get_int(g_session, "display_area", 0);
+    const int aspect = osisession_get_int(g_session, "aspect", 0) == 0;
+    const int changed = area != g_area || aspect != g_aspect;
+    g_aspect = aspect;
     g_smooth = osisession_get_int(g_session, "smooth", 0) != 0;
     osi_display_set_options(g_aspect, g_smooth);
+    if (changed && g_area >= 0) {
+        g_area = area;
+        resize_for_picture();
+    }
+    g_area = area;
     sync_menu_checks();
 }
 
@@ -492,15 +496,9 @@ static void prefs_closed(int dirty)
     notice("Preferences applied: the console was power-cycled");
 }
 
-static void prefs_roms_changed(void)
-{
-    /* a BIOS imported from Preferences: the main window follows it */
-    update_status();
-}
-
 static void show_prefs(void)
 {
-    static const osi_prefs_hooks hooks = { read_display_settings, prefs_roms_changed, prefs_closed };
+    static const osi_prefs_hooks hooks = { read_display_settings, prefs_closed };
     osi_prefs_show(g_hwnd, g_session, &hooks);
 }
 
@@ -532,11 +530,11 @@ static void show_about(void)
 {
     osi_message(g_hwnd,
         APP_TITLE " " OSI_VERSION_STRING "\n"
-        "A Fairchild Channel F with a built-in FujiNet cartridge\n\n"
-        "The console is modelled on MAME's Channel F driver (GPL-2.0+)\n"
-        "and its F8 processor and cartridge slot (BSD-3-Clause),\n"
-        "transposed to C. The FujiNet firmware (GPL-3.0+) runs inside\n"
-        "the app. No BIOS or other ROM is part of the app.\n\n"
+        "An Ohio Scientific Challenger 1P with the FujiNet card on J1\n\n"
+        "The Model 600 board, its 6502, the Model 630 expander and the\n"
+        "Model 610 floppy controller are modelled on MAME's OSI driver\n"
+        "(GPL-2.0+ / BSD-3-Clause). The FujiNet firmware (GPL-3.0+) runs\n"
+        "inside the app. The C1P's ROMs are built in.\n\n"
         "Copyright \xc2\xa9 2026 Thomas Cherryhomes \xe2\x80\x94 GPL-3.0-or-later\n"
         "https://fujinet.online/\n"
         "Issues: https://github.com/FujiNetWIFI/fujinet-go-osi-desktop/issues",
@@ -586,6 +584,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 1;
     case WM_SIZE:
         if (g_statusbar) SendMessageA(g_statusbar, WM_SIZE, 0, 0);
+        layout_status_parts();
         layout_children();
         /* minimized: nothing to draw, so the render thread sleeps (the
          * machine, the audio and FujiNet run on) */
@@ -617,31 +616,40 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN: case WM_SYSKEYDOWN: {
         uint32_t ks;
         int sa;
+        const int repeat = (lp & (1 << 30)) != 0;
         if (osi_controllers_map_key(msg, wp, lp)) return 0;
-        if (wp == VK_F9) { osi_controllers_window_toggle(hwnd, g_session); return 0; }
-        if (wp == VK_F12) { osi_debugger_toggle(hwnd, g_session); return 0; }
-        if (wp == VK_F11) { toggle_fullscreen(hwnd); return 0; }
+        if (wp == VK_F9) { if (!repeat) osi_controllers_window_toggle(hwnd, g_session); return 0; }
+        if (wp == VK_F12) { if (!repeat) osi_debugger_toggle(hwnd, g_session); return 0; }
+        if (wp == VK_F11) { if (!repeat) toggle_fullscreen(hwnd); return 0; }
         if (msg == WM_KEYDOWN && osi_app_key(wp)) {
-            if (wp == 'O') PostMessage(hwnd, WM_COMMAND, IDM_OPEN, 0);
-            else if (wp == 'R') PostMessage(hwnd, WM_COMMAND, IDM_RESET_CONFIG, 0);
-            else if (wp == 'Q') PostMessage(hwnd, WM_COMMAND, IDM_EXIT, 0);
-            else if (wp == VK_OEM_COMMA) PostMessage(hwnd, WM_COMMAND, IDM_SETTINGS, 0);
-            /* Ctrl+Shift+H is the Help's, taken before the message reaches here */
+            /* Ctrl+Shift+H and F1 are the Help's, taken before the message reaches here */
+            if (repeat) return 0;
+            if (GetKeyState(VK_SHIFT) & 0x8000) {
+                switch (wp) {
+                case 'I': PostMessage(hwnd, WM_COMMAND, IDM_IMPORT_DISK, 0); break;
+                case 'Q': PostMessage(hwnd, WM_COMMAND, IDM_EXIT, 0); break;
+                case 'C': PostMessage(hwnd, WM_COMMAND, IDM_COPY_TEXT, 0); break;
+                case 'V': PostMessage(hwnd, WM_COMMAND, IDM_PASTE, 0); break;
+                case 'R': PostMessage(hwnd, WM_COMMAND, IDM_POWER_CYCLE, 0); break;
+                default: break;
+                }
+            } else if (wp == VK_OEM_COMMA) {
+                PostMessage(hwnd, WM_COMMAND, IDM_SETTINGS, 0);
+            }
             return 0;
         }
         if (msg == WM_SYSKEYDOWN) {
-            /* the session's own actions never fire from a system key: Alt+Esc
-             * is Windows', not Reset to CONFIG */
+            /* the session's own actions never fire from a system key */
             if (osi_forward_key(g_session, msg, wp, lp)) return 0;
             break;
         }
         ks = osi_keysym_from_msg(wp, lp);
         if (!ks) break;
-        /* The session's own actions (Escape) first; then the console, through
-         * the bindings like every other key. */
+        /* The session's own actions first; then the console, through the
+         * bindings like every other key. */
         sa = osisession_key_sysaction(g_session, ks);
         if (sa >= 0) {
-            if (!(lp & (1 << 30)) && !g_sysact_down[sa]) {
+            if (!repeat && !g_sysact_down[sa]) {
                 g_sysact_down[sa] = 1;
                 run_sysaction(sa);
                 update_status();
@@ -649,6 +657,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         }
         if (osi_forward_key(g_session, msg, wp, lp)) return 0;
+        if (wp == VK_PAUSE && !repeat) { osisession_break(g_session); return 0; }
         break;
     }
     case WM_KEYUP: case WM_SYSKEYUP: {
@@ -681,46 +690,40 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 update_status();
             }
             poll_gamepads();
-            poll_needs_bios();
         }
         return 0;
 
     case WM_COMMAND:
         switch (LOWORD(wp)) {
-        case IDM_OPEN: {
-            char path[MAX_PATH];
-            if (osi_pick_cart(hwnd, "Open Cartridge", path, sizeof path)) open_cart(path);
-            return 0;
-        }
-        case IDM_EJECT: osisession_eject(g_session); update_status(); return 0;
-        case IDM_IMPORT_SD:
+        case IDM_IMPORT_DISK:
             g_importing = 1;
-            osi_import_carts(hwnd, g_session);
+            osi_import_disks(hwnd, g_session);
             g_importing = 0;
             return 0;
         case IDM_OPEN_SD: osi_open_sd_folder(hwnd, g_session); return 0;
-        case IDM_IMPORT_BIOS: import_bios(hwnd, 0); return 0;
-        case IDM_IMPORT_FOLDER: import_bios(hwnd, 1); return 0;
+        case IDM_TAPE_PLAY: tape_play(); return 0;
+        case IDM_TAPE_RECORD: osisession_tape_record(g_session); update_status(); return 0;
+        case IDM_TAPE_STOP: osisession_tape_stop(g_session); update_status(); return 0;
+        case IDM_TAPE_SAVE: tape_save(); return 0;
+        case IDM_COPY_TEXT: copy_screen_text(); return 0;
+        case IDM_PASTE: paste_clipboard(); update_status(); return 0;
+        case IDM_PASTE_CANCEL: osisession_paste_cancel(g_session); update_status(); return 0;
+        case IDM_BREAK: osisession_break(g_session); update_status(); return 0;
+        case IDM_POWER_CYCLE: run_sysaction(OSI_SYSACT_POWER_CYCLE); return 0;
+        case IDM_FUJINET_RESTART: restart_session(); return 0;
         case IDM_PAUSE: osisession_set_paused(g_session, !osisession_is_paused(g_session)); return 0;
-        /* the console's RESET key: the session holds it for a few frames, as
-         * a finger would -- the console samples it once a frame */
-        case IDM_RESET: osisession_reset(g_session); update_status(); return 0;
-        case IDM_RESET_CONFIG: run_sysaction(OSI_SYSACT_RESET_CONFIG); update_status(); return 0;
+        case IDM_SHIFT_LOCK: toggle_shift_lock(); update_status(); return 0;
+        case IDM_KEYS_TYPING:
+            osisession_set_key_mode(g_session, OSI_KEYMODE_TYPING);
+            update_status();
+            return 0;
+        case IDM_KEYS_POSITION:
+            osisession_set_key_mode(g_session, OSI_KEYMODE_POSITIONAL);
+            update_status();
+            return 0;
         case IDM_CONTROLLERS: osi_controllers_window_toggle(hwnd, g_session); return 0;
         case IDM_DEBUGGER: osi_debugger_toggle(hwnd, g_session); return 0;
         case IDM_FULLSCREEN: toggle_fullscreen(hwnd); return 0;
-        case IDM_TV_ASPECT:
-            g_aspect = !g_aspect;
-            osisession_set_int(g_session, "aspect", g_aspect ? 0 : 1);
-            osi_display_set_options(g_aspect, g_smooth);
-            sync_menu_checks();
-            return 0;
-        case IDM_SMOOTH:
-            g_smooth = !g_smooth;
-            osisession_set_int(g_session, "smooth", g_smooth);
-            osi_display_set_options(g_aspect, g_smooth);
-            sync_menu_checks();
-            return 0;
         case IDM_SETTINGS: show_prefs(); return 0;
         case IDM_FUJINET_LOG: show_log(); return 0;
         case IDM_FUJINET_CONFIG: open_web_ui(hwnd); return 0;
@@ -738,12 +741,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
     case WM_DROPFILES: {
         const UINT n = DragQueryFileA((HDROP)wp, 0xFFFFFFFFu, NULL, 0);
-        UINT i;
-        for (i = 0; i < n; i++) {
-            char path[MAX_PATH];
-            if (DragQueryFileA((HDROP)wp, i, path, sizeof path)) load_media(path);
-        }
+        static char names[32][MAX_PATH];
+        const char *list[32];
+        UINT i, count = 0;
+        for (i = 0; i < n && count < 32; i++)
+            if (DragQueryFileA((HDROP)wp, i, names[count], MAX_PATH)) { list[count] = names[count]; count++; }
         DragFinish((HDROP)wp);
+        if (count) load_media(list, (int)count);
         return 0;
     }
 
@@ -754,8 +758,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             char path[MAX_PATH];
             memcpy(path, cd->lpData, cd->cbData);
             path[sizeof path - 1] = '\0';
+            const char *one[1];
+            one[0] = path;
             if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-            load_media(path);
+            load_media(one, 1);
         }
         return TRUE;
     }
@@ -816,9 +822,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     osisession_start_opts opts;
     RECT want;
     INITCOMMONCONTROLSEX icc = { sizeof icc, ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_STANDARD_CLASSES };
-    int parts[2] = { DOT_PART_W, -1 };
     char media[MAX_PATH];
-    const char *later = NULL;   /* a non-cartridge path from the command line */
     int have_media, dpi;
     (void)prev;
 
@@ -839,9 +843,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                                           (OSISESSION_ACCENT_RGB >> 8) & 0xff,
                                           OSISESSION_ACCENT_RGB & 0xff));
 
-    /* "aspect": 0 (the default) the television's pixel aspect, 1 square --
+    /* "aspect": 0 (the default) the television's shape, 1 square dots --
      * the family's meaning, shared with the other frontends */
     g_aspect = osisession_get_int(g_session, "aspect", 0) == 0;
+    g_area = osisession_get_int(g_session, "display_area", 0);
     g_smooth = osisession_get_int(g_session, "smooth", 0);
 
     memset(&wc, 0, sizeof wc);
@@ -855,16 +860,12 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hIconSm = wc.hIcon;
     RegisterClassEx(&wc);
 
-    /* Three times the console's picture in height, at the chosen shape
-     * (792 x 696 at the TV's 4:3 for the NTSC machines), plus chrome, at the
-     * screen's DPI. */
+    /* The picture's size for the display area, plus chrome, at the screen's DPI. */
     dpi = osi_system_dpi();
     {
-        int num = 4, den = 3;
-        osisession_display_aspect(osisession_get_int(g_session, "machine", 0), !g_aspect, &num, &den);
-        SetRect(&want, 0, 0,
-                osi_scale((int)((double)OSISESSION_FB_HEIGHT * 3 * num / den + 0.5), dpi),
-                osi_scale(OSISESSION_FB_HEIGHT * 3, dpi));
+        int cw, ch;
+        picture_size(dpi, &cw, &ch);
+        SetRect(&want, 0, 0, cw, ch);
     }
     AdjustWindowRectEx(&want, WS_OVERLAPPEDWINDOW, TRUE, WS_EX_ACCEPTFILES);
     g_hwnd = CreateWindowEx(WS_EX_ACCEPTFILES, WIN_CLASS, APP_TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
@@ -874,33 +875,23 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     build_menu(g_hwnd);
     g_statusbar = CreateWindowExA(0, STATUSCLASSNAMEA, "", WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP,
                                   0, 0, 0, 0, g_hwnd, (HMENU)(INT_PTR)IDC_STATUSBAR, inst, NULL);
-    {
-        int scaled[2] = { osi_scale(parts[0], osi_window_dpi(g_hwnd)), -1 };
-        SendMessageA(g_statusbar, SB_SETPARTS, 2, (LPARAM)scaled);
-    }
-    osi_help_set_context(g_hwnd, "main", 0);       /* F1 is the console's RESET here */
+    layout_status_parts();
+    osi_help_set_context(g_hwnd, "main", 1);
     g_display = osi_display_create(g_hwnd, g_session);
     osi_display_set_options(g_aspect, g_smooth);
     layout_children();
     ShowWindow(g_hwnd, show);
 
     osisession_default_opts(g_session, &opts);
-    if (have_media) {
-        /* a cartridge boots in place of the remembered one; anything
-         * else is routed like a dropped file once the machine is up */
-        if (osisession_media_is_cartridge(media))
-            opts.cart_path = media;
-        else
-            later = media;
-    }
     if (osisession_start(g_session, &opts) != 0)
         osi_message(g_hwnd, osisession_last_error(g_session), APP_TITLE, MB_ICONWARNING | MB_OK);
-    else if (opts.cart_path && !*osisession_cart_path(g_session))
-        later = media;      /* the session booted CONFIG instead: open_cart says why */
-    if (later) load_media(later);
-
+    if (have_media) {
+        const char *one[1];
+        one[0] = media;
+        load_media(one, 1);
+    }
     g_pad_generation = osisession_gamepad_generation(g_session);
-    SetTimer(g_hwnd, IDT_STATUS, 1000, NULL);
+    SetTimer(g_hwnd, IDT_STATUS, 250, NULL);
     SetTimer(g_hwnd, IDT_SYSACT, 100, NULL);
     update_status();
 

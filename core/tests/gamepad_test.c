@@ -1,7 +1,7 @@
 /*
  * gamepad_test -- the gamepad layer's pure helpers (no hardware): the sticks'
- * hysteresis (0.5 in, 0.35 out), the left stick and D-pad as the controller's
- * stick, the right stick as the knob's twist, pull and push, port assignment
+ * hysteresis (0.5 in, 0.35 out), the left stick and D-pad as the joystick's
+ * four directions, port assignment
  * and the SDL button tables; and that the SDL gamepad subsystem starts and
  * stops cleanly with nothing attached.
  *
@@ -43,36 +43,25 @@ int main(void)
 
     /* directions as the controller's stick contacts */
 #define ACT(a) (1u << (a))
-    check(osi_acts_from_dir(OSI_DIR_UP) == ACT(OSI_ACT_FORWARD) &&
-          osi_acts_from_dir(OSI_DIR_DOWN) == ACT(OSI_ACT_BACK) &&
-          osi_acts_from_dir(OSI_DIR_LEFT) == ACT(OSI_ACT_LEFT) &&
-          osi_acts_from_dir(OSI_DIR_RIGHT) == ACT(OSI_ACT_RIGHT),
+    check(osi_acts_from_dir(OSI_DIR_UP) == ACT(OSI_JOY_UP) &&
+          osi_acts_from_dir(OSI_DIR_DOWN) == ACT(OSI_JOY_DOWN) &&
+          osi_acts_from_dir(OSI_DIR_LEFT) == ACT(OSI_JOY_LEFT) &&
+          osi_acts_from_dir(OSI_DIR_RIGHT) == ACT(OSI_JOY_RIGHT),
           "up is forward, down is back, left and right are the stick's four contacts");
-    check(osi_acts_from_dir(OSI_DIR_UP | OSI_DIR_LEFT) == (ACT(OSI_ACT_FORWARD) | ACT(OSI_ACT_LEFT)) &&
-          osi_acts_from_dir(OSI_DIR_DOWN | OSI_DIR_RIGHT) == (ACT(OSI_ACT_BACK) | ACT(OSI_ACT_RIGHT)),
+    check(osi_acts_from_dir(OSI_DIR_UP | OSI_DIR_LEFT) == (ACT(OSI_JOY_UP) | ACT(OSI_JOY_LEFT)) &&
+          osi_acts_from_dir(OSI_DIR_DOWN | OSI_DIR_RIGHT) == (ACT(OSI_JOY_DOWN) | ACT(OSI_JOY_RIGHT)),
           "a diagonal is two contacts");
     check(osi_acts_from_dir(OSI_DIR_UP | OSI_DIR_DOWN) == 0 && osi_acts_from_dir(0) == 0 &&
           osi_acts_from_dir(OSI_DIR_LEFT | OSI_DIR_RIGHT) == 0,
           "opposites cancel");
-    check(osi_acts_from_dir(OSI_DIR_UP | OSI_DIR_DOWN | OSI_DIR_LEFT) == ACT(OSI_ACT_LEFT),
+    check(osi_acts_from_dir(OSI_DIR_UP | OSI_DIR_DOWN | OSI_DIR_LEFT) == ACT(OSI_JOY_LEFT),
           "a cancelled axis leaves the other one alone");
-
-    /* the right stick: the knob's twist, pull and push */
-    check(osi_knob_acts_from_dir(OSI_DIR_LEFT) == ACT(OSI_ACT_TWIST_CCW) &&
-          osi_knob_acts_from_dir(OSI_DIR_RIGHT) == ACT(OSI_ACT_TWIST_CW) &&
-          osi_knob_acts_from_dir(OSI_DIR_UP) == ACT(OSI_ACT_PULL) &&
-          osi_knob_acts_from_dir(OSI_DIR_DOWN) == ACT(OSI_ACT_PUSH),
-          "left and right twist, up pulls, down pushes");
-    check(osi_knob_acts_from_dir(OSI_DIR_RIGHT | OSI_DIR_UP) == (ACT(OSI_ACT_TWIST_CW) | ACT(OSI_ACT_PULL)),
-          "twisting and pulling together are two contacts");
-    check(osi_knob_acts_from_dir(OSI_DIR_LEFT | OSI_DIR_RIGHT) == 0 && osi_knob_acts_from_dir(OSI_DIR_UP | OSI_DIR_DOWN) == 0
-          && osi_knob_acts_from_dir(0) == 0, "and opposites cancel");
 
     /* port assignment */
     assign[0] = -1; assign[1] = -1; assign[2] = -1;
     check(osi_pad_for_port(assign, 2, 0) == 0 && osi_pad_for_port(assign, 2, 1) == 1,
           "connection order: first pad player 1, second pad player 2");
-    check(osi_pad_for_port(assign, 1, 1) == -1, "one pad leaves player 2 to the keyboard");
+    check(osi_pad_for_port(assign, 1, 1) == -1, "one pad leaves joystick 2 to the keyboard");
     assign[0] = 1; assign[1] = -1;
     check(osi_pad_for_port(assign, 2, 1) == 0 && osi_pad_for_port(assign, 2, 0) == 1,
           "an explicit assignment wins and the other pad fills the gap");

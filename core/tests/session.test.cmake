@@ -74,3 +74,20 @@ add_test(NAME controls COMMAND controls_test)
 # The bindings: positional defaults, joysticks, BREAK, steal, persistence.
 osi_session_test(bindings_test bindings_test.c)
 add_test(NAME bindings COMMAND bindings_test)
+
+# Import Disk to SD: .65d, .os5, a zip of one; where a dropped file goes.
+osi_session_test(media_test media_test.c)
+add_test(NAME media COMMAND media_test)
+
+# The contract with a running C1P and no FujiNet: BASIC typed, SHIFT LOCK,
+# positional keys and the pointer, the card's NVRAM, a cassette LOAD, BREAK,
+# the display area at a power cycle.
+osi_session_test(session_test session_test.c)
+add_test(NAME session COMMAND session_test)
+set_tests_properties(session PROPERTIES TIMEOUT 180)
+
+# The gamepad layer's pure helpers (the stick's hysteresis, its directions as
+# joystick contacts, pads to joysticks), and SDL's gamepad subsystem starting
+# and stopping with no hardware.
+osi_session_test(gamepad_test gamepad_test.c)
+add_test(NAME gamepad COMMAND gamepad_test)
