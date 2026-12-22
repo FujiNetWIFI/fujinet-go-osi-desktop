@@ -63,7 +63,17 @@
     <!-- The CURRENT release templates its version from @PROJECT_VERSION@, so
          it cannot disagree with the tree; past releases are literal. The
          release job checks that this first entry is still a template. -->
-    <release version="@PROJECT_VERSION@" date="2026-11-30">
+    <release version="@PROJECT_VERSION@" date="2026-12-22">
+      <description>
+        <p>
+          CONFIG's copy works: C COPY sent its file names joined by the wrong character, so FujiNet refused every copy and nothing arrived (issue #1).
+        </p>
+        <p>
+          An update now reaches FujiNet's data folder, so the new CONFIG replaces the one 0.1.0 installed. Saved settings are kept.
+        </p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-30">
       <description>
         <p>
           First release: an Ohio Scientific Challenger 1P with the FujiNet card, an in-process FujiNet, the Controllers window, gamepads, a native debugger with a Video tab and a FujiNet tab, and built-in Help.

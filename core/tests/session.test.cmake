@@ -26,6 +26,19 @@ add_test(NAME config_boot
          COMMAND osi_headless --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/config_boot.steps")
 set_tests_properties(config_boot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120 RUN_SERIAL ON)
 
+# CONFIG's C COPY on SD, compared byte for byte (issue #1). The disk copied
+# is CONFIG's own, from the runtime build; SKIPs without the runtime.
+add_test(NAME config_copy
+         COMMAND ${CMAKE_COMMAND}
+                 "-DHEADLESS=$<TARGET_FILE:osi_headless>"
+                 "-DEMULATOR=${CMAKE_CROSSCOMPILING_EMULATOR}"
+                 "-DSTEPS=${CMAKE_CURRENT_SOURCE_DIR}/scenarios/config_copy.steps"
+                 "-DDISK=${CMAKE_SOURCE_DIR}/tools/fujinet/work/out/data/autorun.65d"
+                 "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/config_copy"
+                 -P "${CMAKE_CURRENT_SOURCE_DIR}/config_copy.cmake")
+set_tests_properties(config_copy PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:"
+                     TIMEOUT 180 RUN_SERIAL ON)
+
 # BASIC from cold, typed through the typing table, no FujiNet.
 add_test(NAME basic_typing
          COMMAND osi_headless --fujinet-lib "" --set boot_fujinet=0
@@ -78,6 +91,11 @@ add_test(NAME bindings COMMAND bindings_test)
 # Import Disk to SD: .65d, .os5, a zip of one; where a dropped file goes.
 osi_session_test(media_test media_test.c)
 add_test(NAME media COMMAND media_test)
+
+# The user's FujiNet tree: the first run, and an update reaching data/ (CONFIG's
+# disk) without losing the saved settings.
+osi_session_test(provision_test provision_test.c)
+add_test(NAME provision COMMAND provision_test)
 
 # The contract with a running C1P and no FujiNet: BASIC typed, SHIFT LOCK,
 # positional keys and the pointer, the card's NVRAM, a cassette LOAD, BREAK,

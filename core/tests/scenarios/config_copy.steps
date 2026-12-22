@@ -1,0 +1,35 @@
+; CONFIG's C COPY: SD:/copyme.65d into SD:/COPIES/, which then lists it.
+; Run by config_copy.cmake, which makes COPIES/, imports the disk and
+; compares the copy byte for byte (issue #1: the copy spec's "|" left CONFIG
+; as "}", and nothing was copied).
+wait "HOST SLOTS" 60
+sleep 1
+; the SD host
+type \r
+wait "COPYME.65D" 30
+sleep 1
+; COPIES/, the folder's header line, then the disk
+type DD
+sleep 1
+type C
+wait "COPY TO HOST" 20
+sleep 1
+type 1
+sleep 1
+type \r
+wait "C COPY HERE" 20
+sleep 1
+; into COPIES/, and copy here
+type \r
+wait "SD:/COPIES/" 20
+sleep 1
+type C
+wait "COPYING" 10
+wait "F FILTER N NEW C COPY" 60
+sleep 1
+; back in SD:/; COPIES/ lists the copy
+type \r
+wait "SD:/COPIES/" 20
+wait "COPYME.65D" 20
+dump
+pass

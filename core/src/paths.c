@@ -9,6 +9,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -225,6 +226,161 @@ static int copy_tree(const char *src, const char *dst)
     return rc;
 }
 
+/* data/ (CONFIG's disk, the web UI, the CA bundle) is the runtime's own, so
+ * an update has to reach it: at every start, each file is checked against
+ * manifest.txt, the CRC-32 of the copy last placed. A file that is missing or
+ * still as placed gets the runtime's copy; one changed since is kept (the
+ * runtime saves the settings to data/fnconfig.ini). As the Atari 800 port. */
+
+static uint32_t file_crc(const char *path, int *ok)
+{
+    static uint32_t table[256];
+    static int init;
+    unsigned char buf[65536];
+    uint32_t crc = 0xffffffffu;
+    size_t got;
+    FILE *file = fopen(path, "rb");
+
+    if (!init) {
+        for (uint32_t idx = 0; idx < 256; idx++) {
+            uint32_t val = idx;
+            for (int bit = 0; bit < 8; bit++)
+                val = val & 1 ? 0xedb88320u ^ (val >> 1) : val >> 1;
+            table[idx] = val;
+        }
+        init = 1;
+    }
+    *ok = file != NULL;
+    if (!file)
+        return 0;
+    while ((got = fread(buf, 1, sizeof buf, file)) > 0)
+        for (size_t idx = 0; idx < got; idx++)
+            crc = table[(crc ^ buf[idx]) & 0xff] ^ (crc >> 8);
+    fclose(file);
+    return ~crc;
+}
+
+typedef struct {
+    char (*rel)[256];
+    uint32_t *crc;
+    int count, cap;
+} manifest;
+
+static void manifest_add(manifest *man, const char *rel, uint32_t crc)
+{
+    if (man->count == man->cap) {
+        int cap = man->cap ? man->cap * 2 : 64;
+        void *rels = realloc(man->rel, (size_t)cap * sizeof *man->rel);
+        if (!rels)
+            return;
+        man->rel = rels;
+        void *crcs = realloc(man->crc, (size_t)cap * sizeof *man->crc);
+        if (!crcs)
+            return;
+        man->crc = crcs;
+        man->cap = cap;
+    }
+    snprintf(man->rel[man->count], sizeof man->rel[man->count], "%.255s", rel);
+    man->crc[man->count++] = crc;
+}
+
+static int manifest_find(const manifest *man, const char *rel, uint32_t *crc)
+{
+    for (int idx = 0; idx < man->count; idx++)
+        if (!strcmp(man->rel[idx], rel)) {
+            *crc = man->crc[idx];
+            return 1;
+        }
+    return 0;
+}
+
+/* 0 when there is no manifest yet. */
+static int manifest_load(manifest *man, const char *path)
+{
+    char line[400];
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return 0;
+    while (fgets(line, sizeof line, file)) {
+        unsigned long crc;
+        char rel[300];
+        if (sscanf(line, "%lx %299[^\n]", &crc, rel) == 2)
+            manifest_add(man, rel, (uint32_t)crc);
+    }
+    fclose(file);
+    return 1;
+}
+
+/* v0.1.0 kept no manifest. Its CONFIG disk, the one data/ file changed since
+ * (its copy command could not copy, issue #1), counts as placed while it is
+ * still that file. */
+static const struct {
+    const char *rel;
+    uint32_t crc;
+} legacy_placed[] = {
+    {"data/autorun.65d", 0x3a080a43u},
+};
+
+static void provision_dir(const char *src_root, const char *dst_root,
+                          const char *rel_dir, const manifest *old, manifest *now)
+{
+    char dir[OSI_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/%s", dst_root, rel_dir);
+    mkdir_p(dir);
+    snprintf(dir, sizeof dir, "%s/%s", src_root, rel_dir);
+    DIR *dirp = opendir(dir);
+    if (!dirp)
+        return;
+    struct dirent *ent;
+    while ((ent = readdir(dirp)) != NULL) {
+        char rel[512], from[OSI_PATH_MAX], to[OSI_PATH_MAX];
+        struct stat info;
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        snprintf(rel, sizeof rel, "%s/%s", rel_dir, ent->d_name);
+        snprintf(from, sizeof from, "%s/%s", src_root, rel);
+        snprintf(to, sizeof to, "%s/%s", dst_root, rel);
+        if (stat(from, &info) != 0)
+            continue;
+        if (S_ISDIR(info.st_mode)) {
+            provision_dir(src_root, dst_root, rel, old, now);
+        } else if (S_ISREG(info.st_mode)) {
+            int ok_src, ok_dst;
+            uint32_t want = file_crc(from, &ok_src), have, was;
+            if (!ok_src)
+                continue;
+            have = file_crc(to, &ok_dst);
+            if (!ok_dst || (have != want && manifest_find(old, rel, &was) && was == have))
+                copy_file(from, to);
+            manifest_add(now, rel, want);
+        }
+    }
+    closedir(dirp);
+}
+
+static void provision_data(struct osisession *s, const char *asset_src)
+{
+    char path[OSI_PATH_MAX];
+    manifest old = {0}, now = {0};
+
+    snprintf(path, sizeof path, "%s/manifest.txt", s->fujinet_root);
+    if (!manifest_load(&old, path))
+        for (size_t idx = 0; idx < sizeof legacy_placed / sizeof legacy_placed[0]; idx++)
+            manifest_add(&old, legacy_placed[idx].rel, legacy_placed[idx].crc);
+    provision_dir(asset_src, s->fujinet_root, "data", &old, &now);
+
+    FILE *file = fopen(path, "w");
+    if (file) {
+        for (int idx = 0; idx < now.count; idx++)
+            fprintf(file, "%08lx %s\n", (unsigned long)now.crc[idx], now.rel[idx]);
+        fclose(file);
+    }
+    free(old.rel);
+    free(old.crc);
+    free(now.rel);
+    free(now.crc);
+}
+
 /* Directory holding the running executable, or "" -- where a Windows install
  * (a folder you copy: fujinet.dll beside the exe) and a macOS bundle (the
  * runtime in Contents/MacOS beside the executable) keep the runtime. */
@@ -314,16 +470,17 @@ int paths_provision_fujinet(struct osisession *s)
         if (is_file(probe)) { snprintf(asset_src, sizeof asset_src, "%s", cands[i]); break; }
     }
 
-    /* First run: copy fnconfig.ini + data/ + SD/ into the user's tree. */
+    /* First run: copy fnconfig.ini + SD/ into the user's tree. */
     if (*asset_src && !is_file(s->fujinet_config)) {
         char src[OSI_PATH_MAX];
         mkdir_p(s->fujinet_root);
         snprintf(src, sizeof src, "%s/fnconfig.ini", asset_src);
         copy_file(src, s->fujinet_config);
-        snprintf(src, sizeof src, "%s/data", asset_src);
-        copy_tree(src, s->fujinet_data);
         snprintf(src, sizeof src, "%s/SD", asset_src);
         copy_tree(src, s->fujinet_sd);
     }
+    /* Every run: data/ as the runtime has it. */
+    if (*asset_src)
+        provision_data(s, asset_src);
     return 0;
 }

@@ -33,10 +33,10 @@ find_package(Git QUIET)
 
 # fujinet-firmware: the Challenger 1P card (pico/osic1p), OSIDisk and the C1P
 # CONFIG. Until those merge upstream (one PR at a time) this is their branch on
-# tschak909's fork, osic1p-dev (master 6912b45c1 + the three OSI commits);
+# tschak909's fork, osic1p-dev (master 6912b45c1 + the OSI commits);
 # never delete the branch before the re-pin to master. Recorded in three places
 # -- here and in both flatpak manifests (build-aux/flatpak/*.yml).
-set(FUJINET_COMMIT "ee10876041b172b64a50e675b7efa6138c2a9e6a")
+set(FUJINET_COMMIT "cb93fa6064f722efc70317c976e916fa729ff453")
 set(FUJINET_URL "https://github.com/tschak909/fujinet-firmware")
 
 # osi_provide_dependency(NAME <n> PATH <p> SENTINEL <file> OVERRIDE <VAR>
