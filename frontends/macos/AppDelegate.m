@@ -87,7 +87,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 }
 @end
 
-@interface OsiAppDelegate () <OsiSettingsDelegate, NSMenuItemValidation>
+@interface OsiAppDelegate () <NSMenuItemValidation>
 - (void)runSysaction:(int)sa;
 - (void)loadMediaPaths:(NSArray<NSString *> *)paths;
 - (BOOL)handleAppKey:(uint32_t)keysym repeat:(BOOL)repeat;
@@ -182,6 +182,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     NSArray<UTType *> *_panelTypes;
 
     OsiSettingsWindow *_settings;
+    BOOL _terminating;
     OsiControllersWindow *_controllers;
 
     NSWindow *_logWindow;
@@ -520,6 +521,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 - (void)applicationWillTerminate:(NSNotification *)note
 {
     (void)note;
+    _terminating = YES;
     /* Close the windows while the session is alive: AppKit closes them after
      * this returns, and their resign-key / will-close handlers use it. */
     _window.delegate = nil;
@@ -976,7 +978,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 - (void)setKeyMode:(int)mode
 {
     osisession_set_key_mode(_session, mode);
-    [_settings syncInput];
+    [_settings refreshInput];
     [self updateStatus];
 }
 
@@ -1043,7 +1045,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     osisession_set_int(_session, "aspect", aspect);
     [self applyDisplayShape];
     [_aspectItem setState:(aspect == 0 ? NSControlStateValueOn : NSControlStateValueOff)];
-    [_settings syncDisplay];
+    [_settings refreshDisplay];
 }
 
 - (void)setSmooth:(BOOL)on
@@ -1051,7 +1053,7 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
     osisession_set_int(_session, "smooth", on ? 1 : 0);
     [_display setSmooth:on];
     [_smoothItem setState:(on ? NSControlStateValueOn : NSControlStateValueOff)];
-    [_settings syncDisplay];
+    [_settings refreshDisplay];
 }
 
 - (void)toggleAspect:(id)sender
@@ -1071,19 +1073,45 @@ static NSArray<UTType *> *typesForExtensions(NSArray<NSString *> *exts)
 - (void)showSettings:(id)sender
 {
     (void)sender;
-    if (!_settings) _settings = [[OsiSettingsWindow alloc] initWithSession:_session delegate:self];
+    if (!_settings) {
+        __weak OsiAppDelegate *weakSelf = self;
+        _settings = [[OsiSettingsWindow alloc] initWithSession:_session];
+        _settings.onDisplay = ^{ [weakSelf settingsPicture]; };
+        _settings.onInput = ^{ [weakSelf refreshControllers]; };
+        _settings.onControls = ^(BOOL open) { [weakSelf controls:open]; };
+        _settings.onKeyMode = ^(int mode) { [weakSelf setKeyMode:mode]; };
+        _settings.onWebUI = ^{ [weakSelf openWebUI:nil]; };
+        _settings.onRestart = ^{ [weakSelf settingsClosed:YES]; };
+        _settings.onClose = ^{ [weakSelf settingsClosed:NO]; };
+    }
     [_settings show];
 }
 
-- (void)settingsSetAspect:(int)aspect { [self setAspect:aspect]; }
-- (void)settingsSetSmooth:(BOOL)smooth { [self setSmooth:smooth]; }
-- (void)settingsSetKeyMode:(int)mode { [self setKeyMode:mode]; }
-- (void)settingsOpenWebUI { [self openWebUI:nil]; }
+/* The picture was changed there: the display and the View menu follow. */
+- (void)settingsPicture
+{
+    [self setAspect:osisession_get_int(_session, "aspect", 0)];
+    [self setSmooth:osisession_get_int(_session, "smooth", 0) != 0];
+}
+
+- (void)refreshControllers { [_controllers refresh]; }
+
+/* The Settings window's Open Controllers and Reset Controls. */
+- (void)controls:(BOOL)open
+{
+    if (open) {
+        if (![_controllers isVisible]) [_controllers toggle];
+        return;
+    }
+    [_controllers refresh];
+    [self showToast:@"Default controls restored"];
+}
 
 /* ONE power cycle for every machine option changed while the window was
  * open (osisession_restart: it tells a power cycle from a full restart). */
 - (void)settingsClosed:(BOOL)needsRestart
 {
+    if (_terminating) return;
     if (needsRestart && [self powerCycle])
         [self showToast:@"Preferences applied: the C1P was power-cycled."];
     [_controllers refresh];
