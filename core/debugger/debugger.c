@@ -1457,13 +1457,13 @@ void osidebug_card_get(osidebug *dbg, osidebug_card *info)
         info->pia_ddrb = disk->ddrb;
         info->pia_crb = disk->crb;
         info->pia_in_a = c1p_port_a(disk, now);
-        info->drive = drive < C1P_DRIVES ? drive : 0;
-        info->track[0] = disk->cyl[0];
-        info->track[1] = disk->cyl[1];
+        info->drive = drive;
+        for (int num = 0; num < C1P_DRIVES; num++)
+            info->track[num] = disk->cyl[num];
         info->head_loaded = !(disk->port_b & C1P_PB_HEAD_UP);
         info->writing = c1p_writing(disk);
-        info->present_mask = __atomic_load_n(&disk->present, __ATOMIC_ACQUIRE) & 3;
-        info->wprot_mask = __atomic_load_n(&disk->wprot, __ATOMIC_ACQUIRE) & 3;
+        info->present_mask = __atomic_load_n(&disk->present, __ATOMIC_ACQUIRE);
+        info->wprot_mask = __atomic_load_n(&disk->wprot, __ATOMIC_ACQUIRE);
         info->index = c1p_spinning(disk) && rev.pos < C1P_HOLE_US;
         info->rev_pos_us = rev.pos < C1P_REV_US ? rev.pos : C1P_REV_US - 1;
         if (rev.pos >= C1P_DATA_US)
@@ -1556,16 +1556,17 @@ int osidebug_fujinet_state(osidebug *dbg, char *dst, int dstsz)
         "\n"
         "Pipe         STATUS $%02X  %d byte%s waiting to read, %d queued to send, TICK $%02X\n"
         "\n"
-        "Floppy       drive %c  head track A %d, B %d  %s\n"
-        "             disks %s%s%s  %s%s\n"
+        "Floppy       drive %c  head track A %d, B %d, C %d, D %d  %s\n"
+        "             disks %s%s%s%s%s  %s%s\n"
         "             PIA ORA $%02X DDRA $%02X CRA $%02X  ORB $%02X DDRB $%02X CRB $%02X\n"
         "             ACIA CR $%02X SR $%02X RDR $%02X  %s\n",
         info,
         crd.link_up ? "up" : "down", states[crd.link_state >= 0 && crd.link_state < 3 ? crd.link_state : 0],
         crd.enabled, crd.saved, crd.forced_off, crd.prefs,
         crd.pipe_status, crd.pipe_avail, crd.pipe_avail == 1 ? "" : "s", crd.pipe_tx, crd.tick,
-        crd.drive ? 'B' : 'A', crd.track[0], crd.track[1], crd.head_loaded ? "head loaded" : "head up",
-        (crd.present_mask & 1) ? "A" : "", (crd.present_mask & 2) ? "B" : "", crd.present_mask ? "" : "none",
+        'A' + crd.drive, crd.track[0], crd.track[1], crd.track[2], crd.track[3], crd.head_loaded ? "head loaded" : "head up",
+        (crd.present_mask & 1) ? "A" : "", (crd.present_mask & 2) ? "B" : "",
+        (crd.present_mask & 4) ? "C" : "", (crd.present_mask & 8) ? "D" : "", crd.present_mask ? "" : "none",
         crd.writing ? "writing  " : "", crd.index ? "index hole" : "",
         crd.pia_ora, crd.pia_ddra, crd.pia_cra, crd.pia_orb, crd.pia_ddrb, crd.pia_crb,
         crd.acia_cr, crd.acia_sr, crd.acia_rdr, crd.track_loaded ? "track loaded" : "no track loaded");

@@ -300,8 +300,9 @@ void CardIoTab::refreshCard()
                   hx(c.pia_crb, 2), hx(c.pia_in_a, 2));
     t += QStringLiteral("Floppy ACIA $C010  CR $%1  SR $%2  RDR $%3\n").arg(hx(c.acia_cr, 2), hx(c.acia_sr, 2), hx(c.acia_rdr, 2));
     t += QStringLiteral("Drive          %1   head loaded %2   write gate %3\n")
-             .arg(c.drive ? "B" : "A", yesNo(c.head_loaded), yesNo(c.writing));
-    t += QStringLiteral("Tracks         A %1   B %2   track buffered %3\n").arg(c.track[0]).arg(c.track[1]).arg(yesNo(c.track_loaded));
+             .arg(QString(QChar('A' + c.drive)), yesNo(c.head_loaded), yesNo(c.writing));
+    t += QStringLiteral("Tracks         A %1   B %2   C %3   D %4   track buffered %5\n")
+             .arg(c.track[0]).arg(c.track[1]).arg(c.track[2]).arg(c.track[3]).arg(yesNo(c.track_loaded));
     t += QStringLiteral("Disks          present $%1   write-protected $%2\n").arg(hx(c.present_mask, 2), hx(c.wprot_mask, 2));
     t += QStringLiteral("Index          %1   %2 us into the revolution   slot %3\n")
              .arg(c.index ? QStringLiteral("hole under the sensor") : QStringLiteral("no hole")).arg(c.rev_pos_us)

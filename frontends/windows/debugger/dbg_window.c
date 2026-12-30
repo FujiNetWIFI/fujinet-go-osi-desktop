@@ -1272,15 +1272,17 @@ static void refresh_card(debugger *d)
         len = addf(text, len, sizeof text,
             "Floppy PIA $C000   ORA $%02X DDRA $%02X CRA $%02X   ORB $%02X DDRB $%02X CRB $%02X   port A reads $%02X\n"
             "Floppy ACIA $C010  CR $%02X SR $%02X RDR $%02X\n"
-            "Drive           %c   tracks A %d, B %d   head %s%s\n"
-            "Disks           A %s%s, B %s%s\n"
+            "Drive           %c   tracks A %d, B %d, C %d, D %d   head %s%s\n"
+            "Disks           A %s%s, B %s%s, C %s%s, D %s%s\n"
             "Revolution      %s   %u us in   slot %d%s\n"
             "Track buffer    %s\n\n",
             c->pia_ora, c->pia_ddra, c->pia_cra, c->pia_orb, c->pia_ddrb, c->pia_crb, c->pia_in_a, c->acia_cr, c->acia_sr,
-            c->acia_rdr, c->drive ? 'B' : 'A', c->track[0], c->track[1], c->head_loaded ? "loaded" : "unloaded",
+            c->acia_rdr, 'A' + c->drive, c->track[0], c->track[1], c->track[2], c->track[3], c->head_loaded ? "loaded" : "unloaded",
             c->writing ? ", write gate open" : "", c->present_mask & 1 ? "mounted" : "empty",
             c->wprot_mask & 1 ? " (protected)" : "", c->present_mask & 2 ? "mounted" : "empty",
-            c->wprot_mask & 2 ? " (protected)" : "", c->index ? "INDEX hole" : "no index", (unsigned)c->rev_pos_us,
+            c->wprot_mask & 2 ? " (protected)" : "", c->present_mask & 4 ? "mounted" : "empty",
+            c->wprot_mask & 4 ? " (protected)" : "", c->present_mask & 8 ? "mounted" : "empty",
+            c->wprot_mask & 8 ? " (protected)" : "", c->index ? "INDEX hole" : "no index", (unsigned)c->rev_pos_us,
             c->slot, c->slot < 0 ? " (in the hole)" : "", c->track_loaded ? "loaded" : "not loaded");
         len = addf(text, len, sizeof text,
             "Pipe $C200      STATUS $%02X   %d byte%s waiting, %d queued to send   TICK $%02X\n",

@@ -797,8 +797,9 @@ int osidebug_text_floppy(osidebug *dbg, char *dst, int dstsz)
         return snprintf(dst, (size_t)dstsz, "No FujiNet card.\n");
     put(&tbuf, "PIA: ORA $%02X DDRA $%02X CRA $%02X  ORB $%02X DDRB $%02X CRB $%02X  port A reads $%02X\n",
         crd.pia_ora, crd.pia_ddra, crd.pia_cra, crd.pia_orb, crd.pia_ddrb, crd.pia_crb, crd.pia_in_a);
-    put(&tbuf, "drive %c selected; tracks A %d B %d; disks %s%s; write-protected mask $%X\n", crd.drive ? 'B' : 'A',
-        crd.track[0], crd.track[1], crd.present_mask & 1 ? "A" : "-", crd.present_mask & 2 ? "B" : "-", crd.wprot_mask);
+    put(&tbuf, "drive %c selected; tracks A %d B %d C %d D %d; disks %s%s%s%s; write-protected mask $%X\n", 'A' + crd.drive,
+        crd.track[0], crd.track[1], crd.track[2], crd.track[3], crd.present_mask & 1 ? "A" : "-",
+        crd.present_mask & 2 ? "B" : "-", crd.present_mask & 4 ? "C" : "-", crd.present_mask & 8 ? "D" : "-", crd.wprot_mask);
     put(&tbuf, "head %s%s; index %s; %d us into the revolution; slot %d\n", crd.head_loaded ? "loaded" : "up",
         crd.writing ? ", writing" : "", crd.index ? "under the sensor" : "away", (int)crd.rev_pos_us, crd.slot);
     put(&tbuf, "ACIA: CR $%02X SR $%02X RDR $%02X; track %s\n", crd.acia_cr, crd.acia_sr, crd.acia_rdr,

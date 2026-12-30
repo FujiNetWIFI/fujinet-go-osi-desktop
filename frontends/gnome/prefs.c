@@ -529,7 +529,7 @@ void osi_prefs_show(OsiWindow *parent, osisession *session,
         switch_row(state, "Card RAM, 24K", "DIP switch: the card's RAM at $2000-$7FFF",
                    "card_ram", 1, ROW_RESTART));
     adw_preferences_group_add(group,
-        switch_row(state, "Card floppy, drives A and B", "DIP switch: the 610-style "
+        switch_row(state, "Card floppy, drives A to D", "DIP switch: the 610-style "
                    "floppy controller", "card_floppy", 1, ROW_RESTART));
     adw_preferences_group_add(group,
         switch_row(state, "Boot FujiNet at power-on (answer D)", "Types D at the "

@@ -348,11 +348,11 @@ typedef struct {
     /* the floppy: the PIA at $C000 and the ACIA at $C010 */
     uint8_t pia_ora, pia_ddra, pia_cra, pia_orb, pia_ddrb, pia_crb;
     uint8_t pia_in_a;         /* port A as the CPU reads it */
-    int drive;                /* 0 A, 1 B */
-    int track[2];             /* each drive's head */
+    int drive;                /* 0-3: A-D */
+    int track[4];             /* each drive's head */
     int head_loaded;
     int writing;              /* the write gate is open */
-    int present_mask;         /* drives with a disk (bit 0 A, 1 B) */
+    int present_mask;         /* drives with a disk (bit 0 A ... 3 D) */
     int wprot_mask;
     int index;                /* the index hole is under the sensor */
     uint32_t rev_pos_us;      /* how far into the revolution (0-199999) */

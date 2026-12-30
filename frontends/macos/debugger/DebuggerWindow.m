@@ -2468,11 +2468,13 @@ static NSString *bitLetters(unsigned value, const char *letters)
         [s appendFormat:@"  PIA  ORA $%02X DDRA $%02X CRA $%02X   ORB $%02X DDRB $%02X CRB $%02X   port A reads $%02X\n",
             c.pia_ora, c.pia_ddra, c.pia_cra, c.pia_orb, c.pia_ddrb, c.pia_crb, c.pia_in_a];
         [s appendFormat:@"  ACIA CR $%02X SR $%02X RDR $%02X\n", c.acia_cr, c.acia_sr, c.acia_rdr];
-        [s appendFormat:@"  drive %c   head on track A %d, B %d   head %s   write gate %s\n", c.drive ? 'B' : 'A',
-            c.track[0], c.track[1], c.head_loaded ? "loaded" : "up", c.writing ? "open" : "closed"];
-        [s appendFormat:@"  disks present %@%@   write protected %@%@   track in buffer: %@\n",
+        [s appendFormat:@"  drive %c   head on track A %d, B %d, C %d, D %d   head %s   write gate %s\n", 'A' + c.drive,
+            c.track[0], c.track[1], c.track[2], c.track[3], c.head_loaded ? "loaded" : "up", c.writing ? "open" : "closed"];
+        [s appendFormat:@"  disks present %@%@%@%@   write protected %@%@%@%@   track in buffer: %@\n",
             (c.present_mask & 1) ? @"A" : @"-", (c.present_mask & 2) ? @"B" : @"-",
-            (c.wprot_mask & 1) ? @"A" : @"-", (c.wprot_mask & 2) ? @"B" : @"-", yesNo(c.track_loaded)];
+            (c.present_mask & 4) ? @"C" : @"-", (c.present_mask & 8) ? @"D" : @"-",
+            (c.wprot_mask & 1) ? @"A" : @"-", (c.wprot_mask & 2) ? @"B" : @"-",
+            (c.wprot_mask & 4) ? @"C" : @"-", (c.wprot_mask & 8) ? @"D" : @"-", yesNo(c.track_loaded)];
         [s appendFormat:@"  index hole %@   %u us into the revolution   frame slot %d%@\n", yesNo(c.index),
             c.rev_pos_us, c.slot, c.slot < 0 ? @" (in the hole)" : @""];
         [s appendString:@"\nPipe ($C200)\n"];

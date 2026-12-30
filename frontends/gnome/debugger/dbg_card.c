@@ -169,7 +169,7 @@ void dbg_card_refresh(DbgCard *c, gboolean live)
             "port A reads $%02X\n"
             "Floppy ACIA $C010  CR $%02X SR $%02X RDR $%02X\n"
             "Drive       %c selected   tracks A %d  B %d   head %s   write gate %s\n"
-            "Disks       A %s%s   B %s%s\n"
+            "Disks       A %s%s   B %s%s   C %s%s   D %s%s\n"
             "Under head  index %s   %u us into the turn   slot %d%s   track buffer %s\n\n"
             "Pipe $C200  status $%02X   %d byte%s waiting   %d queued out   tick $%02X\n",
             d->link_up ? "up" : "down",
@@ -177,10 +177,12 @@ void dbg_card_refresh(DbgCard *c, gboolean live)
             d->enabled, d->saved, d->forced_off, d->prefs,
             d->pia_ora, d->pia_ddra, d->pia_cra, d->pia_orb, d->pia_ddrb, d->pia_crb, d->pia_in_a,
             d->acia_cr, d->acia_sr, d->acia_rdr,
-            d->drive ? 'B' : 'A', d->track[0], d->track[1], d->head_loaded ? "loaded" : "up",
+            'A' + d->drive, d->track[0], d->track[1], d->track[2], d->track[3], d->head_loaded ? "loaded" : "up",
             d->writing ? "open" : "closed",
             (d->present_mask & 1) ? "mounted" : "empty", (d->wprot_mask & 1) ? " (protected)" : "",
             (d->present_mask & 2) ? "mounted" : "empty", (d->wprot_mask & 2) ? " (protected)" : "",
+            (d->present_mask & 4) ? "mounted" : "empty", (d->wprot_mask & 4) ? " (protected)" : "",
+            (d->present_mask & 8) ? "mounted" : "empty", (d->wprot_mask & 8) ? " (protected)" : "",
             d->index ? "yes" : "no", d->rev_pos_us, d->slot, d->slot < 0 ? " (in the hole)" : "",
             d->track_loaded ? "loaded" : "empty",
             d->pipe_status, d->pipe_avail, d->pipe_avail == 1 ? "" : "s", d->pipe_tx, d->tick);

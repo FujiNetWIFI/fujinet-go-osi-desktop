@@ -207,7 +207,7 @@ static void build_machine(void)
     checkbox(PG_MACHINE, IDC_CARD_RAM, "Card RAM, 24K", M + half, y, half, osisession_get_int(g_session, "card_ram", 1));
     y += 24;
     checkbox(PG_MACHINE, IDC_HAS630, "Model 630 colour/I/O expander", M, y, half - 6, osisession_get_int(g_session, "has630", 0));
-    checkbox(PG_MACHINE, IDC_CARD_FLOPPY, "Card floppy, drives A and B", M + half, y, half,
+    checkbox(PG_MACHINE, IDC_CARD_FLOPPY, "Card floppy, drives A to D", M + half, y, half,
              osisession_get_int(g_session, "card_floppy", 1));
     y += 24;
     checkbox(PG_MACHINE, IDC_S1_DAC, "Series I sound on the keyboard port", M, y, half - 6,

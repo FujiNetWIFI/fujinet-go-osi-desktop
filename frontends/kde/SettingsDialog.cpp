@@ -271,7 +271,7 @@ QWidget *PrefsDialog::machinePage()
                           "card");
     form->addRow(m_card);
     for (QWidget *w : { machineCheck(QStringLiteral("Card RAM, 24K"), QStringLiteral("The card's DIP switch for its 24K RAM at $2000-$7FFF"), "card_ram"),
-                        machineCheck(QStringLiteral("Card floppy, drives A and B"), QStringLiteral("The card's DIP switch for the Model 610 floppy controller"), "card_floppy"),
+                        machineCheck(QStringLiteral("Card floppy, drives A to D"), QStringLiteral("The card's DIP switch for the Model 610 floppy controller"), "card_floppy"),
                         machineCheck(QStringLiteral("Boot FujiNet at power-on (answer D)"), QStringLiteral("Type D at the D/C/W/M? prompt for you"), "boot_fujinet") }) {
         form->addRow(w);
         m_cardRows.push_back(w);

@@ -1,0 +1,76 @@
+; Four drives: OS-65D 3.3 in slot 1 (A), 3.1 in slot 3 (C) and 3.2 in slot 4 (D),
+; mounted by CONFIG, then SE C and SE D each list a track only its own disk has so.
+; Run with --import os65d31.65d, os65d32.65d and os65d33.65d.
+wait "HOST SLOTS" 60
+sleep 1
+type \r
+wait "OS65D33.65D" 30
+sleep 1
+type DDD
+sleep 1
+type \r
+wait "RET R/O W R/W" 20
+sleep 1
+type 1
+sleep 1
+type \r
+wait "ESC BACK TO THE HOSTS" 20
+sleep 1
+key ESC 0.3
+wait "HOST SLOTS" 20
+sleep 1
+type \r
+wait "OS65D33.65D" 30
+sleep 1
+type D
+sleep 1
+type \r
+wait "RET R/O W R/W" 20
+sleep 1
+type 3
+sleep 1
+type \r
+wait "ESC BACK TO THE HOSTS" 20
+sleep 1
+key ESC 0.3
+wait "HOST SLOTS" 20
+sleep 1
+type \r
+wait "OS65D33.65D" 30
+sleep 1
+type DD
+sleep 1
+type \r
+wait "RET R/O W R/W" 20
+sleep 1
+type 4
+sleep 1
+type \r
+wait "ESC BACK TO THE HOSTS" 20
+sleep 1
+key ESC 0.3
+wait "HOST SLOTS" 20
+sleep 1
+type P
+wait "DRIVE SLOTS" 20
+sleep 1
+must "1A R/O OS65D33.65D"
+must "3C R/O OS65D31.65D"
+must "4D R/O OS65D32.65D"
+dump
+type P
+wait "HOST SLOTS" 20
+sleep 1
+key ESC 0.3
+wait "OS-65D V3.3" 120
+wait "A*" 60
+type SE C\r
+wait "C*" 20
+type DI 39\r
+wait "02-02" 20
+type SE D\r
+wait "D*" 20
+type DI 38\r
+wait "07-01" 20
+dump
+pass

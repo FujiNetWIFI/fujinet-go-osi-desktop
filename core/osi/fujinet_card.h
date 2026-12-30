@@ -7,7 +7,7 @@
  *
  * Transposed from the firmware's MAME device (pico/osic1p/emu/
  * osic1p_fujinet.cpp): the card answers $2000-$7FFF (24K RAM), $C000-$C0FF
- * (the 610's floppy PIA and ACIA, drives A and B are FujiNet slots 1 and 2)
+ * (the 610's floppy PIA and ACIA, drives A-D are FujiNet slots 1-4)
  * and its pipe at $C200-$C203, watches the CPU fetch its reset vector (J1 has
  * no RESET line), and runs its core0 chores every 100 us of emulated time.
  *

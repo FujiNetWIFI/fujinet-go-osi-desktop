@@ -63,7 +63,14 @@
     <!-- The CURRENT release templates its version from @PROJECT_VERSION@, so
          it cannot disagree with the tree; past releases are literal. The
          release job checks that this first entry is still a template. -->
-    <release version="@PROJECT_VERSION@" date="2026-12-28">
+    <release version="@PROJECT_VERSION@" date="2026-12-30">
+      <description>
+        <p>
+          Four disk drives: CONFIG's drive slots 1 to 4 are drives A to D in OS-65D, PICO-DOS and CP/M-65, and its list marks them with their letters.
+        </p>
+      </description>
+    </release>
+    <release version="0.1.2" date="2026-12-28">
       <description>
         <p>
           macOS: the Settings window is laid out again, with Machine, Display &amp; Audio, Input and FujiNet panes chosen from its toolbar.

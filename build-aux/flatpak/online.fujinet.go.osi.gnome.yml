@@ -115,7 +115,7 @@ modules:
       # skips its own fetch once it finds build.sh (the SENTINEL) already here.
       - type: git
         url: https://github.com/tschak909/fujinet-firmware.git
-        commit: cb93fa6064f722efc70317c976e916fa729ff453
+        commit: d57b8aa493666ffdb88f4f1fd78de0ffc8dc569f
         dest: third_party/fujinet-firmware
       # Same reasoning: the sandboxed build step has no network access, but
       # tools/fujinet/build-fujinet-desktop.sh needs mbedTLS 3.x and

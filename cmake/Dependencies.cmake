@@ -36,7 +36,7 @@ find_package(Git QUIET)
 # tschak909's fork, osic1p-dev (master 6912b45c1 + the OSI commits);
 # never delete the branch before the re-pin to master. Recorded in three places
 # -- here and in both flatpak manifests (build-aux/flatpak/*.yml).
-set(FUJINET_COMMIT "cb93fa6064f722efc70317c976e916fa729ff453")
+set(FUJINET_COMMIT "d57b8aa493666ffdb88f4f1fd78de0ffc8dc569f")
 set(FUJINET_URL "https://github.com/tschak909/fujinet-firmware")
 
 # osi_provide_dependency(NAME <n> PATH <p> SENTINEL <file> OVERRIDE <VAR>

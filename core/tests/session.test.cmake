@@ -53,6 +53,11 @@ if(OSI_DISKS AND EXISTS "${OSI_DISKS}/os65d33.65d")
            COMMAND osi_headless --import "${OSI_DISKS}/os65d33.65d"
                    --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/os65d33.steps")
   set_tests_properties(os65d33 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL ON)
+  add_test(NAME drives33
+           COMMAND osi_headless --import "${OSI_DISKS}/os65d31.65d"
+                   --import "${OSI_DISKS}/os65d32.65d" --import "${OSI_DISKS}/os65d33.65d"
+                   --steps "${CMAKE_CURRENT_SOURCE_DIR}/scenarios/drives33.steps")
+  set_tests_properties(drives33 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 RUN_SERIAL ON)
 endif()
 
 # The host at real speed: the prompt, the frame size, 60 Hz within 2% at both

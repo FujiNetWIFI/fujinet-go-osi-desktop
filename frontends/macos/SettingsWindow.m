@@ -101,7 +101,7 @@ FUJI_SETTINGS_PADS(pads, osisession);
     [form addHeading:@"FujiNet card"];
     [form addLabel:nil control:[self box:@"FujiNet card on J1" key:@"card" fallback:1]];
     _cardBoxes = @[ [self box:@"Card RAM, 24K" key:@"card_ram" fallback:1],
-                    [self box:@"Card floppy, drives A and B" key:@"card_floppy" fallback:1],
+                    [self box:@"Card floppy, drives A to D" key:@"card_floppy" fallback:1],
                     [self box:@"Boot FujiNet at power-on (answer D)" key:@"boot_fujinet" fallback:1] ];
     for (NSButton *box in _cardBoxes) [form addLabel:nil control:box];
     [form beginGroup];

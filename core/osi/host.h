@@ -96,7 +96,7 @@ void osi_host_type_cancel(void);
 typedef struct {
     bool present, link_up;
     uint8_t enabled, saved, forced_off, prefs;
-    uint8_t drive_sel;           /* 0 A, 1 B */
+    uint8_t drive_sel;           /* 0-3: A-D */
     int track;                   /* the head's track on the selected drive */
 } osi_host_card_info_t;
 void osi_host_card_info(osi_host_card_info_t *out);

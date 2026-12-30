@@ -9,7 +9,7 @@ FujiNet Go OSI is an Ohio Scientific Challenger 1P with a FujiNet card on its
 expansion connector. The computer is the C1P's Model 600 board: its 6502, its
 screen, its keyboard, the cassette port, and the Model 630 colour board. The
 FujiNet card stands in for the Model 610: 24K of extra memory, the floppy
-controller with drives A and B, and FujiNet itself. The FujiNet runs inside the
+controller with drives A to D, and FujiNet itself. The FujiNet runs inside the
 app, so CONFIG comes up at once and can mount disks from the network.
 
 1. **Start the app.** The C1P powers on and its monitor asks **D/C/W/M ?**.
@@ -258,8 +258,9 @@ The FujiNet card plugs into the C1P's expansion connector where a Model 610
 board would go, and does what the 610 did and more:
 
 - **24K of memory** at $2000 to $7FFF.
-- **The floppy controller**, with **drives A and B**. The disks are FujiNet's:
-  CONFIG mounts an image on each.
+- **The floppy controller**, with **drives A to D**. The disks are FujiNet's:
+  CONFIG's drive slots 1 to 4 are the four drives, and its list marks them so.
+  In OS-65D, `DISK!"SE C"` or `SE C` at the `A*` prompt turns to drive C.
 - **FujiNet**: the network, through the card's own registers.
 
 Preferences ▸ Machine has the card's two switches, **Card RAM** and **Card
@@ -363,8 +364,8 @@ FujiNet.
 - **1.97 MHz speed-up**, **BASIC with the garbage-collection fix**.
 - **Model 630 colour/I/O expander** (Series II), **Series I sound on the
   keyboard port** (Series I).
-- **FujiNet card on J1**, **Card RAM (24K)**, **Card floppy (drives A and
-  B)**: see [The FujiNet card](#the-fujinet-card).
+- **FujiNet card on J1**, **Card RAM (24K)**, **Card floppy (drives A to
+  D)**: see [The FujiNet card](#the-fujinet-card).
 - **Boot FujiNet at power-on**: answer the monitor's **D/C/W/M ?** with **D**.
   Off, the C1P waits at the question.
 - **Built-in ROMs**: the ROMs the C1P runs, with their checksums.

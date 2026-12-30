@@ -409,7 +409,7 @@ void osi_host_card_info(osi_host_card_info_t *out)
         out->saved = c->saved;
         out->forced_off = c->forced_off;
         out->prefs = c->settings.prefs;
-        out->drive_sel = (c->disk.ora & C1P_PA_SELECT_A) ? 0 : 1;
+        out->drive_sel = c1p_selected(&c->disk);
         out->track = c->disk.cyl[out->drive_sel];
     }
     osi_host_unlock();
